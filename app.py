@@ -3596,6 +3596,11 @@ def add_fallback_groups(config, groups, url_test):
             "lazy": False,
         })
         targets.setdefault(target, []).append(name)
+    # Keep the all-node latency group last without changing any group's candidate order.
+    latency_group = existing.get("ALL·延迟最低")
+    if latency_group is not None:
+        definitions.remove(latency_group)
+        definitions.append(latency_group)
     for target, names in targets.items():
         existing[target]["proxies"] = names + (existing[target].get("proxies") or [])
 

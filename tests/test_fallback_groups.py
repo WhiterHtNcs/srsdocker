@@ -94,6 +94,7 @@ class FallbackTests(unittest.TestCase):
             content = yaml.safe_load(file.read_bytes())
             self.assertEqual(content["rules"], yaml.safe_load(original[file])["rules"])
             groups = {g["name"]: g for g in content["proxy-groups"]}
+            self.assertEqual(list(groups)[-2:], ["流量备用", "AI备用"])
             self.assertEqual(groups["Traffic"]["proxies"], ["流量备用", "A", "B"])
             self.assertEqual(groups["AI"]["proxies"], ["AI备用", "B·家宽", "B·日本", "DIRECT"])
             self.assertEqual(groups["流量备用"]["interval"], 60)
@@ -107,6 +108,22 @@ class FallbackTests(unittest.TestCase):
         self.assertTrue(app.generate_full_openclash_config()["ok"])
         for file in files:
             self.assertEqual(file.read_bytes(), original[file])
+
+    def test_latency_group_stays_last_in_both_clash_outputs(self):
+        marker = "# ===== Generator-Only Sections ====="
+        template = TEMPLATE.replace(marker, (
+            "  - {name: ALL·延迟最低, type: url-test, use: [A, B]}\n" + marker
+        ))
+        for path in (app.TEMPLATE_PATH, app.get_clashmihomo_template_path()):
+            path.write_text(template, encoding="utf-8")
+        self.save(self.groups)
+        result = app.generate_full_openclash_config()
+        self.assertTrue(result["ok"], result)
+        for path in (app.OPENCLASH_DIR / app.OPENCLASH_ALL_FILENAME, app.get_clashmihomo_output_path()):
+            groups = yaml.safe_load(path.read_bytes())["proxy-groups"]
+            self.assertEqual([g["name"] for g in groups[-3:]], ["流量备用", "AI备用", "ALL·延迟最低"])
+            self.assertEqual(groups[-1]["use"], ["A", "B"])
+            self.assertEqual(groups[0]["proxies"], ["流量备用", "A", "B"])
 
     def test_invalid_changes_do_not_overwrite_saved_groups(self):
         saved = self.save(self.groups)["groups"]
