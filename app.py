@@ -6,6 +6,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from functools import wraps
+from graphlib import CycleError, TopologicalSorter
 import hashlib
 import hmac
 import json
@@ -62,6 +64,7 @@ RULES_LOCK = threading.RLock()
 RULES_DAT_LOCK = threading.RLock()
 SUBSCRIBE_LOCK = threading.RLock()
 GENERATE_LOCK = threading.Lock()
+CONFIG_GENERATION_LOCK = threading.RLock()
 REMOTE_UPDATE_LOCK = threading.Lock()
 
 
@@ -219,6 +222,50 @@ def save_config(config):
             CONFIG_PATH,
             json.dumps(config, indent=2, ensure_ascii=False) + "\n",
         )
+
+
+def update_stored_config(payload):
+    """Serialize each partial update and its cron side effect as one operation."""
+    with CONFIG_LOCK:
+        config = load_stored_config()
+        for key in ("geosite_url", "geoip_url"):
+            if key in payload:
+                config[key] = payload[key]
+
+        if "github_token" in payload:
+            config["github_token"] = str(payload["github_token"]).strip()
+
+        if "auto_update_enabled" in payload:
+            config["auto_update_enabled"] = bool(payload["auto_update_enabled"])
+
+        if "auto_update_cron" in payload:
+            config["auto_update_cron"] = validate_cron_expression(payload["auto_update_cron"])
+
+        if "url_test" in payload:
+            current_url_test = config.get("url_test")
+            merged_url_test = dict(DEFAULT_URL_TEST_CONFIG)
+            if isinstance(current_url_test, dict):
+                merged_url_test.update(current_url_test)
+            if not isinstance(payload["url_test"], dict):
+                raise ValueError("URL-test configuration must be an object.")
+            merged_url_test.update(payload["url_test"])
+            config["url_test"] = validate_url_test_config(merged_url_test)
+
+        save_config(config)
+        effective_config = apply_environment_overrides(dict(config))
+        response = {
+            "ok": True,
+            "config": public_config(config),
+            "effective_config": public_config(effective_config),
+            "config_path": str(CONFIG_PATH),
+        }
+        try:
+            cron_file = sync_cron_file(effective_config)
+            if cron_file:
+                response["cron_file"] = cron_file
+        except OSError as error:
+            response["cron_warning"] = str(error)
+        return response
 
 
 def public_config(config):
@@ -1744,6 +1791,24 @@ def get_merged_rule_names(rules):
     return merged, ip_skip
 
 
+def serialized_config_generation(generate):
+    """Clash and Mobile share outputs. Lock before taking any input snapshot.
+
+    The full Clash renderer can be called directly or by the rule converter.
+    Keep this lock independent of SRS compilation and configuration edits.
+    """
+    @wraps(generate)
+    def run(*args, **kwargs):
+        with CONFIG_GENERATION_LOCK:
+            return generate(*args, **kwargs)
+    return run
+
+
+def generation_failure(error):
+    return {"ok": False, "status": "failed", "error": str(error)}
+
+
+@serialized_config_generation
 def generate_all_openclash_rules():
     results = []
     rules = list_rules()
@@ -1810,18 +1875,21 @@ def generate_all_openclash_rules():
     failure_count = len(results) - success_count
     combined_output = None
     full_config_result = None
+    status = "failed"
     if failure_count == 0:
         output_path = OPENCLASH_DIR / OPENCLASH_ALL_FILENAME
         # Do not replace an existing full config with rule-only YAML before DNS
         # downloads/validation succeed. Retain the legacy output without a template.
-        has_template = get_openclash_template_path().exists()
-        try:
-            full_config_result = generate_full_openclash_config(rules_list=rules, converted_rules=converted_rules)
-        except Exception as error:
-            full_config_result = {"ok": False, "error": str(error)}
-        if not has_template:
+        if get_openclash_template_path().exists():
+            try:
+                full_config_result = generate_full_openclash_config(rules_list=rules, converted_rules=converted_rules)
+            except Exception as error:
+                full_config_result = generation_failure(error)
+            status = full_config_result["status"]
+        else:
             write_text_file_atomic(output_path, dump_openclash_yaml(combined_payload))
-        if not has_template or full_config_result.get("ok"):
+            status = "success"
+        if status != "failed":
             combined_output = {
                 "path": str(output_path.relative_to(BASE_DIR)),
                 "payload_count": len(combined_payload),
@@ -1829,7 +1897,8 @@ def generate_all_openclash_rules():
             }
 
     return {
-        "ok": failure_count == 0 and combined_output is not None,
+        "ok": status == "success",
+        "status": status,
         "total": len(results),
         "success_count": success_count,
         "failure_count": failure_count,
@@ -3147,6 +3216,54 @@ def generate_rules_yaml(rule_mapping, custom_rules, direct_ports=None, rule_snap
     return "\n".join(lines) + "\n"
 
 
+def validate_proxy_groups(config):
+    """Validate the complete group graph, including forward references, before writing YAML."""
+    # Inline nodes and groups share a namespace with Mihomo's built-in policies.
+    proxy_names = {"DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS", "PASS-RULE"}
+    for section in ("proxies", "proxy-groups"):
+        definitions = config.get(section)
+        if definitions is None:
+            continue
+        if not isinstance(definitions, list):
+            raise ValueError(f"生成配置的 {section} 必须是数组。")
+        for index, definition in enumerate(definitions):
+            name = definition.get("name") if isinstance(definition, dict) else None
+            if not isinstance(name, str) or not name:
+                raise ValueError(f"生成配置的 {section}[{index}] 必须包含非空字符串 name。")
+            if name in proxy_names:
+                raise ValueError(
+                    f"生成配置的策略组或节点名称「{name}」重复（{section}[{index}]），"
+                    "请修改机场名或模板中的名称。"
+                )
+            proxy_names.add(name)
+    providers = config.get("proxy-providers", {})
+    if not isinstance(providers, dict):
+        raise ValueError("生成配置的 proxy-providers 必须是映射。")
+    graph = {}
+    for group in config.get("proxy-groups") or []:
+        name = group["name"]
+        for field, available in (("proxies", proxy_names), ("use", providers)):
+            items = group.get(field)
+            if items is None:
+                continue
+            if not isinstance(items, list) or any(not isinstance(item, str) or not item.strip() for item in items):
+                raise ValueError(f"策略组「{name}」的 {field} 必须是非空名称组成的数组。")
+            for item in items:
+                if item not in available:
+                    kind = "机场订阅" if field == "use" else "策略组或节点"
+                    raise ValueError(f"策略组「{name}」的 {field} 引用了不存在的{kind}「{item}」。")
+        dynamic = any(group.get(key) is True for key in
+                      ("include-all", "include-all-providers", "include-all-proxies"))
+        if not (group.get("proxies") or group.get("use") or dynamic):
+            raise ValueError(f"策略组「{name}」没有候选项，请检查订阅开关、国家筛选和模板中的 proxies / use。")
+        graph[name] = group.get("proxies") or []
+    try:
+        TopologicalSorter(graph).prepare()
+    except CycleError as error:
+        raise ValueError("策略组存在循环引用，" + " → ".join(error.args[1])) from error
+    return proxy_names
+
+
 def validate_generated_openclash_config(content):
     """Validate rendered YAML before replacing the previous full configuration."""
     yaml = get_yaml_module()
@@ -3167,25 +3284,8 @@ def validate_generated_openclash_config(content):
     if rules is not None and (not isinstance(rules, list) or any(not isinstance(rule, str) for rule in rules)):
         raise ValueError("生成配置的 rules 必须是字符串数组。")
 
-    # Inline nodes and groups share a namespace with Mihomo's built-in policies.
-    proxy_names = {"DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS", "PASS-RULE"}
-    for section in ("proxies", "proxy-groups"):
-        definitions = config.get(section)
-        if definitions is None:
-            continue
-        if not isinstance(definitions, list):
-            raise ValueError(f"生成配置的 {section} 必须是数组。")
-        for index, definition in enumerate(definitions):
-            name = definition.get("name") if isinstance(definition, dict) else None
-            if not isinstance(name, str) or not name:
-                raise ValueError(f"生成配置的 {section}[{index}] 必须包含非空字符串 name。")
-            if name in proxy_names:
-                raise ValueError(
-                    f"生成配置的策略组或节点名称「{name}」重复（{section}[{index}]），"
-                    "请修改机场名或模板中的名称。"
-                )
-            proxy_names.add(name)
-    # The core adds GLOBAL when the template does not define it explicitly.
+    proxy_names = validate_proxy_groups(config)
+    # The implicit GLOBAL is available to rules only, after groups have been built.
     proxy_names.add("GLOBAL")
 
     sub_rules = config.get("sub-rules")
@@ -3388,6 +3488,7 @@ def generate_mobile_outputs(proxy_providers_yaml, providers, dns_policy, hosts_p
     return outputs, errors
 
 
+@serialized_config_generation
 def generate_mobile_config():
     """Generate the mobile templates from one snapshot of the saved DNS/Hosts policies."""
     has_surfing = get_surfing_template_path().is_file()
@@ -3403,36 +3504,162 @@ def generate_mobile_config():
     else:
         dns_policy, policy_info = collect_provider_dns_policy(providers, global_ua)
         hosts_policy = {}
-    with GENERATE_LOCK:
-        outputs, errors = generate_mobile_outputs(proxy_providers_yaml, providers, dns_policy, hosts_policy)
+    outputs, errors = generate_mobile_outputs(proxy_providers_yaml, providers, dns_policy, hosts_policy)
     result = next((output for output in outputs.values() if output["ok"]), None)
     if result is None:
         if errors:
             raise errors[0]
         raise ValueError("找不到可用的手机模板。")
-    return {**result, **policy_info, **outputs}
+    return {**result, **policy_info, **outputs, "ok": not errors, "status": "partial" if errors else "success"}
 
 
-def expand_clash_template(
-    template,
-    *,
-    effective_names,
-    providers,
-    url_test_config,
-    country_filters,
-    proxy_providers_yaml,
-    direct_ports,
-    rule_snapshot,
-    converted_rules,
-):
-    """Expand a Clash template preamble and append inline rules."""
+def fallback_groups_path():
+    return SUBSCRIBE_PATH.with_name("fallback_groups.json")
+
+
+def normalize_fallback_groups(groups):
+    if not isinstance(groups, list):
+        raise ValueError("故障转移组必须是数组。")
+    result = []
+    names = set()
+    for i, item in enumerate(groups, 1):
+        if not isinstance(item, dict):
+            raise ValueError(f"第 {i} 个故障转移组格式错误。")
+        name = item.get("name")
+        if not isinstance(name, str) or not PROVIDER_NAME_PATTERN.fullmatch(name.strip()):
+            raise ValueError(f"第 {i} 个故障转移组名称无效，请填写名称并避免 YAML 特殊字符。")
+        name = name.strip()
+        if name in names:
+            raise ValueError(f"故障转移组「{name}」重复。")
+        names.add(name)
+        target = item.get("target")
+        if not isinstance(target, str) or not target:
+            raise ValueError(f"请为「{name}」选择所属策略组。")
+        proxies = item.get("proxies")
+        if (not isinstance(proxies, list) or len(proxies) < 2
+                or any(not isinstance(p, str) or not p.strip() for p in proxies)):
+            raise ValueError(f"「{name}」至少需要两个候选项，请完成选择。")
+        if len(set(proxies)) != len(proxies):
+            raise ValueError(f"「{name}」的候选项不能重复。")
+        interval = item.get("interval", 60)
+        if type(interval) is not int or not 10 <= interval <= 86400:
+            raise ValueError(f"「{name}」的检测间隔必须为 10 到 86400 秒之间的整数。")
+        result.append({"name": name, "target": target, "proxies": proxies, "interval": interval})
+    return result
+
+
+def load_fallback_groups():
+    try:
+        data = json.loads(fallback_groups_path().read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return []
+    except ValueError as error:
+        raise ValueError("无法解析 fallback_groups.json，请检查 JSON 格式。") from error
+    return normalize_fallback_groups(data)
+
+
+def parse_clash_preamble(preamble):
+    yaml = get_yaml_module()
+    try:
+        config = yaml.safe_load(preamble)
+    except yaml.YAMLError as error:
+        raise ValueError("无法读取 Clash 模板的策略组，请检查模板格式。") from error
+    groups = config.get("proxy-groups") if isinstance(config, dict) else None
+    if not isinstance(groups, list) or any(
+        not isinstance(g, dict) or not isinstance(g.get("name"), str) for g in groups
+    ):
+        raise ValueError("Clash 模板缺少有效的 proxy-groups。")
+    return config
+
+
+def add_fallback_groups(config, groups, url_test):
+    """Resolve ordered group names and check the final dependency graph before writing."""
+    definitions = config["proxy-groups"]
+    existing = {g["name"]: g for g in definitions}
+    reserved = {"DIRECT", "GLOBAL", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS", "PASS-RULE"}
+    reserved.update(p["name"] for p in config.get("proxies") or [] if isinstance(p, dict) and "name" in p)
+    reserved.update(config.get("proxy-providers") or {})
+    reserved.update(existing)
+    targets = {}
+    for group in groups:
+        name, target = group["name"], group["target"]
+        if name in reserved:
+            raise ValueError(f"故障转移组「{name}」与已有名称冲突。")
+        if existing.get(target, {}).get("type") != "select":
+            raise ValueError(f"「{name}」的所属策略组「{target}」不存在或不是手动选择组。")
+        for proxy in group["proxies"]:
+            if proxy not in existing:
+                raise ValueError(f"「{name}」的候选「{proxy}」已失效，请检查订阅、AI / 家宽开关和国家配置。")
+        definitions.append({
+            "name": name, "type": "fallback", "proxies": group["proxies"],
+            "url": url_test["url"], "interval": group["interval"], "timeout": url_test["timeout"],
+            "lazy": False,
+        })
+        targets.setdefault(target, []).append(name)
+    for target, names in targets.items():
+        existing[target]["proxies"] = names + (existing[target].get("proxies") or [])
+
+
+def apply_fallback_groups(preamble, groups, url_test):
+    config = parse_clash_preamble(preamble)
+    add_fallback_groups(config, groups, url_test)
+    # Replace just the group section. Keep DNS, providers, rules and template files intact.
+    yaml = get_yaml_module()
+    root = yaml.compose(preamble, Loader=yaml.SafeLoader)
+    key, value = next((k, v) for k, v in root.value if k.value == "proxy-groups")
+    body = yaml.safe_dump(config["proxy-groups"], allow_unicode=True, sort_keys=False, width=4096)
+    section = "proxy-groups:\n" + "".join("  " + line for line in body.splitlines(keepends=True))
+    return preamble[:key.start_mark.index] + section + preamble[value.end_mark.index:]
+
+
+def fallback_editor_data(groups, *, validate=False):
+    """Expose only names shared by installed desktop templates. No downloads or cached outputs."""
+    providers, ua = load_subscribe_config()
+    ai_providers = get_ai_providers(providers)
+    country_filters = get_country_node_filters() if ai_providers else []
+    url_test = validate_url_test_config(load_stored_config().get("url_test", {}))
+    effective, _ = get_merged_rule_names([{"name": Path(f).stem} for f in existing_rule_filenames()])
+    provider_yaml = generate_proxy_providers_yaml(providers, ua)
+    names = targets = None
+    for path in (get_openclash_template_path(), get_clashmihomo_template_path()):
+        if not path.is_file():
+            continue
+        preamble, _ = expand_clash_preamble(read_template(path), effective, providers, url_test,
+                                             country_filters, provider_yaml)
+        if not providers:
+            preamble = preamble.replace("__PROVIDER_NODES__", "").replace("__PROVIDER_GROUPS__", "")
+        config = parse_clash_preamble(preamble)
+        options = [g["name"] for g in config["proxy-groups"]]
+        selectors = [g["name"] for g in config["proxy-groups"] if g.get("type") == "select"]
+        names = options if names is None else [n for n in names if n in options]
+        targets = selectors if targets is None else [n for n in targets if n in selectors]
+        if validate and groups:
+            add_fallback_groups(config, groups, url_test)
+            validate_proxy_groups(config)
+    if names is None:
+        raise ValueError("请先配置 Clash 模板。")
+    airports = {p["name"]: [] for p in providers if p["name"] in names}
+    airport_groups = set(airports)
+    for provider in ai_providers:
+        airport = provider["name"]
+        if airport in airports:
+            for country, _ in country_filters:
+                if f"{airport}·{country}" in names:
+                    airports[airport].append(country)
+                    airport_groups.add(f"{airport}·{country}")
+    return {
+        "groups": groups, "targets": targets, "providers": airports,
+        "policies": [name for name in names if name not in airport_groups],
+    }
+
+
+def expand_clash_preamble(template, effective_names, providers, url_test_config, country_filters,
+                          proxy_providers_yaml):
+    """Share the actual template expansion between the editor and both Clash outputs."""
     rule_mapping = {
         k: v for k, v in template.get("rule_mapping", {}).items() if k in effective_names
     }
-    if not rule_mapping:
-        raise ValueError("rule_mapping is empty in template.")
 
-    custom_rules = template.get("custom_rules", [])
     provider_names = [p.get("name", "Unknown") for p in providers]
     ai_providers = get_ai_providers(providers)
     preamble = template["preamble"]
@@ -3508,14 +3735,6 @@ def expand_clash_template(
             rule_group_lines.append("    - 🌐 本机·本地直连")
         preamble = preamble.replace("__RULE_GROUPS__", "\n".join(rule_group_lines))
 
-    rules_yaml = generate_rules_yaml(
-        rule_mapping,
-        custom_rules,
-        direct_ports,
-        rule_snapshot=rule_snapshot,
-        converted_rules=converted_rules,
-    )
-
     # Insert proxy-providers at __PROXY_PROVIDERS__ marker in the preamble
     proxy_marker = "__PROXY_PROVIDERS__"
     if proxy_marker in preamble and proxy_providers_yaml:
@@ -3528,11 +3747,35 @@ def expand_clash_template(
             parts.append("")
             parts.append(proxy_providers_yaml.rstrip())
 
-    parts.append("")
-    parts.append(rules_yaml.rstrip())
-    parts.append("")
-
     return "\n".join(parts), rule_mapping
+
+
+def expand_clash_template(
+    template,
+    *,
+    effective_names,
+    providers,
+    url_test_config,
+    country_filters,
+    proxy_providers_yaml,
+    direct_ports,
+    rule_snapshot,
+    converted_rules,
+    fallback_groups=None,
+):
+    """Expand a Clash template preamble and append inline rules."""
+    preamble, rule_mapping = expand_clash_preamble(
+        template, effective_names, providers, url_test_config, country_filters, proxy_providers_yaml,
+    )
+    if not rule_mapping:
+        raise ValueError("rule_mapping is empty in template.")
+    if fallback_groups:
+        preamble = apply_fallback_groups(preamble, fallback_groups, url_test_config)
+    rules_yaml = generate_rules_yaml(
+        rule_mapping, template.get("custom_rules", []), direct_ports,
+        rule_snapshot=rule_snapshot, converted_rules=converted_rules,
+    )
+    return preamble + "\n\n" + rules_yaml.rstrip() + "\n", rule_mapping
 
 
 def generate_clashmihomo_config(
@@ -3547,6 +3790,7 @@ def generate_clashmihomo_config(
     converted_rules,
     dns_policy,
     hosts_policy=None,
+    fallback_groups=None,
 ):
     """Render config/clash/clashmihomo_template.yaml into rule-set/clash/clashmihomo.yaml."""
     template_path = get_clashmihomo_template_path()
@@ -3564,6 +3808,7 @@ def generate_clashmihomo_config(
         direct_ports=direct_ports,
         rule_snapshot=rule_snapshot,
         converted_rules=converted_rules,
+        fallback_groups=fallback_groups,
     )
     rendered = merge_provider_dns_policy(rendered, dns_policy)
     rendered = merge_provider_hosts_policy(rendered, hosts_policy)
@@ -3579,6 +3824,7 @@ def generate_clashmihomo_config(
     }
 
 
+@serialized_config_generation
 def generate_full_openclash_config(rules_list=None, converted_rules=None):
     """Generate full OpenClash configuration YAML (and optional ClashMihomo/mobile outputs).
 
@@ -3587,15 +3833,12 @@ def generate_full_openclash_config(rules_list=None, converted_rules=None):
       2. proxy-providers from subscribe.json
       3. rules from rules/*.txt + rule_mapping + custom_rules
 
-    Returns dict with result info, or {"ok": false, "error": ...} on failure.
+    A partial result retains the successfully written OpenClash path.
     """
     # Step 1: Load template
     template = read_template()
     if template is None:
-        return {
-            "ok": False,
-            "error": "Template not found: config/clash/openclash_template.yaml",
-        }
+        return generation_failure("Template not found: config/clash/openclash_template.yaml")
 
     # Filter rule_mapping: remove IP rules that will be merged into their base
     if rules_list is None:
@@ -3607,17 +3850,18 @@ def generate_full_openclash_config(rules_list=None, converted_rules=None):
     try:
         providers, global_ua = load_subscribe_config()
     except ValueError as error:
-        return {"ok": False, "error": str(error)}
+        return generation_failure(error)
     try:
         url_test_config = validate_url_test_config(load_stored_config().get("url_test", {}))
     except ValueError as error:
-        return {"ok": False, "error": f"Invalid URL-test configuration: {error}"}
+        return generation_failure(f"Invalid URL-test configuration: {error}")
 
     ai_providers = get_ai_providers(providers)
     try:
+        fallback_groups = load_fallback_groups()
         country_filters = get_country_node_filters() if ai_providers else []
     except (ValueError, OSError) as error:
-        return {"ok": False, "error": str(error)}
+        return generation_failure(error)
 
     # Step 3: Render OpenClash template
     proxy_providers_yaml = generate_proxy_providers_yaml(providers, global_ua) if providers else ""
@@ -3633,9 +3877,10 @@ def generate_full_openclash_config(rules_list=None, converted_rules=None):
             direct_ports=direct_ports,
             rule_snapshot=rule_snapshot,
             converted_rules=converted_rules,
+            fallback_groups=fallback_groups,
         )
     except (ValueError, OSError) as error:
-        return {"ok": False, "error": str(error)}
+        return generation_failure(error)
 
     # Step 4: Collect DNS & Clash hosts policies once and validate OpenClash output
     try:
@@ -3644,36 +3889,38 @@ def generate_full_openclash_config(rules_list=None, converted_rules=None):
         full_yaml = merge_provider_hosts_policy(full_yaml, hosts_policy)
         validate_generated_openclash_config(full_yaml)
     except ValueError as error:
-        return {"ok": False, "error": str(error)}
+        return generation_failure(error)
 
     # Step 5: Write OpenClash, optional ClashMihomo, and optional mobile outputs
     output_path = OPENCLASH_DIR / OPENCLASH_ALL_FILENAME
-    with GENERATE_LOCK:
-        write_text_file_atomic(output_path, full_yaml)
-        clashmihomo_output = None
-        try:
-            clashmihomo_output = generate_clashmihomo_config(
-                effective_names=effective_names,
-                providers=providers,
-                url_test_config=url_test_config,
-                country_filters=country_filters,
-                proxy_providers_yaml=proxy_providers_yaml,
-                direct_ports=direct_ports,
-                rule_snapshot=rule_snapshot,
-                converted_rules=converted_rules,
-                dns_policy=dns_policy,
-                hosts_policy=hosts_policy,
-            )
-        except (OSError, ValueError) as error:
-            clashmihomo_output = {"ok": False, "error": str(error)}
-        mobile_outputs, _ = generate_mobile_outputs(proxy_providers_yaml, providers, dns_policy, hosts_policy)
+    write_text_file_atomic(output_path, full_yaml)
+    clashmihomo_output = None
+    try:
+        clashmihomo_output = generate_clashmihomo_config(
+            effective_names=effective_names,
+            providers=providers,
+            url_test_config=url_test_config,
+            country_filters=country_filters,
+            proxy_providers_yaml=proxy_providers_yaml,
+            direct_ports=direct_ports,
+            rule_snapshot=rule_snapshot,
+            converted_rules=converted_rules,
+            dns_policy=dns_policy,
+            hosts_policy=hosts_policy,
+            fallback_groups=fallback_groups,
+        )
+    except (OSError, ValueError) as error:
+        clashmihomo_output = {"ok": False, "error": str(error)}
+    mobile_outputs, _ = generate_mobile_outputs(proxy_providers_yaml, providers, dns_policy, hosts_policy)
 
     extra_outputs = dict(mobile_outputs)
     if clashmihomo_output is not None:
         extra_outputs["clashmihomo"] = clashmihomo_output
 
+    complete = all(output["ok"] for output in extra_outputs.values())
     return {
-        "ok": True,
+        "ok": complete,
+        "status": "success" if complete else "partial",
         "path": str(output_path.relative_to(BASE_DIR)),
         "mapping_count": len(rule_mapping),
         "provider_count": len(providers),
@@ -3765,6 +4012,13 @@ class AppHandler(SimpleHTTPRequestHandler):
             self.send_json(public_config(load_config()))
             return
 
+        if parsed.path == "/api/fallback-groups":
+            try:
+                self.send_json(fallback_editor_data(load_fallback_groups()))
+            except (ValueError, OSError) as error:
+                self.send_json({"error": str(error)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+
         if parsed.path == "/api/subscribe":
             try:
                 self.send_json({"subscribe": load_subscribe_data(), "subscribe_path": str(SUBSCRIBE_PATH)})
@@ -3811,49 +4065,30 @@ class AppHandler(SimpleHTTPRequestHandler):
             if payload is None:
                 return
 
-            config = load_stored_config()
             try:
-                for key in ("geosite_url", "geoip_url"):
-                    if key in payload:
-                        config[key] = payload[key]
-
-                if "github_token" in payload:
-                    config["github_token"] = str(payload["github_token"]).strip()
-
-                if "auto_update_enabled" in payload:
-                    config["auto_update_enabled"] = bool(payload["auto_update_enabled"])
-
-                if "auto_update_cron" in payload:
-                    config["auto_update_cron"] = validate_cron_expression(payload["auto_update_cron"])
-
-                if "url_test" in payload:
-                    current_url_test = config.get("url_test")
-                    merged_url_test = dict(DEFAULT_URL_TEST_CONFIG)
-                    if isinstance(current_url_test, dict):
-                        merged_url_test.update(current_url_test)
-                    if not isinstance(payload["url_test"], dict):
-                        raise ValueError("URL-test configuration must be an object.")
-                    merged_url_test.update(payload["url_test"])
-                    config["url_test"] = validate_url_test_config(merged_url_test)
+                response = update_stored_config(payload)
             except ValueError as error:
                 self.send_json({"error": str(error)}, status=HTTPStatus.BAD_REQUEST)
                 return
-
-            save_config(config)
-            effective_config = apply_environment_overrides(dict(config))
-            response = {
-                "ok": True,
-                "config": public_config(config),
-                "effective_config": public_config(effective_config),
-                "config_path": str(CONFIG_PATH),
-            }
-            try:
-                cron_file = sync_cron_file(effective_config)
-                if cron_file:
-                    response["cron_file"] = cron_file
             except OSError as error:
-                response["cron_warning"] = str(error)
+                self.send_json({"error": str(error)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                return
             self.send_json(response)
+            return
+
+        if parsed.path == "/api/fallback-groups":
+            payload = self.read_json_body()
+            if payload is None:
+                return
+            try:
+                groups = normalize_fallback_groups(payload.get("groups"))
+                data = fallback_editor_data(groups, validate=True)
+                write_text_file_atomic(fallback_groups_path(), json.dumps(groups, ensure_ascii=False, indent=2) + "\n")
+                self.send_json({"ok": True, **data})
+            except ValueError as error:
+                self.send_json({"error": str(error)}, status=HTTPStatus.BAD_REQUEST)
+            except OSError as error:
+                self.send_json({"error": str(error)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
             return
 
         if parsed.path == "/api/subscribe":
@@ -3861,8 +4096,14 @@ class AppHandler(SimpleHTTPRequestHandler):
             if payload is None:
                 return
             try:
+                clear_existing = payload.pop("clear_existing", False) is True
+                if "providers" not in payload:
+                    raise ValueError("缺少机场订阅列表，请重新加载后再保存。")
                 subscribe_data = validate_subscribe_data(payload)
-                save_subscribe_data(subscribe_data)
+                with SUBSCRIBE_LOCK:
+                    if not subscribe_data["providers"] and not clear_existing and load_subscribe_data().get("providers"):
+                        raise ValueError("无法用空列表覆盖已有订阅，请重新加载后再操作。")
+                    save_subscribe_data(subscribe_data)
             except ValueError as error:
                 self.send_json({"error": str(error)}, status=HTTPStatus.BAD_REQUEST)
                 return
@@ -4057,9 +4298,9 @@ class AppHandler(SimpleHTTPRequestHandler):
         try:
             result = generate_mobile_config()
         except ValueError as error:
-            self.send_json({"error": str(error)}, status=HTTPStatus.BAD_REQUEST)
+            self.send_json(generation_failure(error), status=HTTPStatus.BAD_REQUEST)
         except OSError as error:
-            self.send_json({"error": str(error)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+            self.send_json(generation_failure(error), status=HTTPStatus.INTERNAL_SERVER_ERROR)
         else:
             self.send_json(result)
 

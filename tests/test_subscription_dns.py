@@ -1,7 +1,9 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import re
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -115,6 +117,79 @@ class SubscriptionDnsTests(unittest.TestCase):
     def read_generated(self):
         return yaml.safe_load((app.OPENCLASH_DIR / app.OPENCLASH_ALL_FILENAME).read_text(encoding="utf-8"))
 
+    def assert_partial_generation(self, result, failed_output):
+        self.assertEqual(result["status"], "partial")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["failure_count"], 0)  # Counts rule conversions only.
+        full = result["full_config"]
+        self.assertEqual(full["status"], "partial")
+        self.assertFalse(full["ok"])
+        self.assertFalse(full[failed_output]["ok"])
+        self.assertEqual(full["path"], result["combined_output"]["path"])
+        self.assertTrue((app.BASE_DIR / full["path"]).is_file())
+
+    def test_clash_and_mobile_wait_before_reading_settings(self):
+        template = app.get_surfing_template_path()
+        template.parent.mkdir()
+        template.write_text(SURFING_TEMPLATE, encoding="utf-8")
+        for second in (app.generate_all_openclash_rules, app.generate_mobile_config):
+            with self.subTest(second=second.__name__):
+                fetching = threading.Event()
+                release = threading.Event()
+                started = threading.Event()
+                second_read = threading.Event()
+                self.providers[0]["name"] = "Old"
+                self.save_providers()
+                load = app.load_subscribe_config
+
+                def read():
+                    if fetching.is_set():
+                        second_read.set()
+                    return load()
+
+                def collect(providers, ua):
+                    if providers[0]["name"] == "Old":
+                        fetching.set()
+                        self.assertTrue(release.wait(5))
+                    return {}, {}, {}
+
+                def run_second():
+                    started.set()
+                    return second()
+
+                with patch.object(app, "load_subscribe_config", side_effect=read), \
+                     patch.object(app, "collect_provider_subscription_policies", side_effect=collect), \
+                     ThreadPoolExecutor(max_workers=2) as pool:
+                    first = pool.submit(app.generate_all_openclash_rules)
+                    try:
+                        self.assertTrue(fetching.wait(3))
+                        self.providers[0]["name"] = "New"
+                        self.save_providers()
+                        next_job = pool.submit(run_second)
+                        self.assertTrue(started.wait(3))
+                        self.assertFalse(second_read.wait(0.1))
+                    finally:
+                        release.set()
+                    self.assertEqual(first.result()["status"], "success")
+                    self.assertEqual(next_job.result()["status"], "success")
+                    self.assertTrue(second_read.is_set())
+                mobile = app.OPENCLASH_DIR.parent / "mobile" / "config.yaml"
+                self.assertEqual(list(yaml.safe_load(mobile.read_bytes())["proxy-providers"]), ["New"])
+                if second is app.generate_all_openclash_rules:
+                    self.assertEqual(list(self.read_generated()["proxy-providers"]), ["New"])
+
+    def test_mobile_partial_result_keeps_successful_path(self):
+        template = app.get_surfing_template_path()
+        template.parent.mkdir()
+        template.write_text("proxy-providers: [", encoding="utf-8")
+        app.get_shadowrocket_template_path().write_text(SHADOWROCKET_TEMPLATE, encoding="utf-8")
+        result = app.generate_mobile_config()
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], "partial")
+        self.assertFalse(result["surfing"]["ok"])
+        self.assertTrue(result["shadowrocket"]["ok"])
+        self.assertEqual(result["path"], result["shadowrocket"]["path"])
+
     def test_openclash_generation_renders_surfing_template_with_shared_dns(self):
         mobile = app.CONFIG_PATH.parent / "mobile"
         mobile.mkdir()
@@ -210,8 +285,7 @@ class SubscriptionDnsTests(unittest.TestCase):
         self.save_providers()
         with patch.object(app, "download_provider_subscription", return_value=subscription(["node.example"])):
             result = app.generate_all_openclash_rules()
-        self.assertTrue(result["ok"], result)
-        self.assertFalse(result["full_config"]["shadowrocket"]["ok"])
+        self.assert_partial_generation(result, "shadowrocket")
         self.assertIn("冲突", result["full_config"]["shadowrocket"]["error"])
         self.assertEqual(output.read_text(encoding="utf-8"), "previous configuration")
 
@@ -225,8 +299,7 @@ class SubscriptionDnsTests(unittest.TestCase):
         with patch.object(app, "download_provider_subscription") as download:
             result = app.generate_all_openclash_rules()
         download.assert_not_called()
-        self.assertTrue(result["ok"], result)
-        self.assertFalse(result["full_config"]["surfing"]["ok"])
+        self.assert_partial_generation(result, "surfing")
         self.assertEqual(output.read_text(encoding="utf-8"), "previous mobile configuration")
 
     def test_openclash_generation_renders_clashmihomo_template_with_shared_dns(self):
@@ -262,8 +335,7 @@ class SubscriptionDnsTests(unittest.TestCase):
         with patch.object(app, "download_provider_subscription") as download:
             result = app.generate_all_openclash_rules()
         download.assert_not_called()
-        self.assertTrue(result["ok"], result)
-        self.assertFalse(result["full_config"]["clashmihomo"]["ok"])
+        self.assert_partial_generation(result, "clashmihomo")
         self.assertEqual(output.read_text(encoding="utf-8"), "previous clashmihomo configuration")
 
     def save_countries(self, countries):
@@ -674,6 +746,8 @@ rules:
         with patch.object(app, "download_provider_subscription", return_value=combined_sub):
             conflict = app.generate_all_openclash_rules()
         self.assertFalse(conflict["ok"])
+        self.assertEqual(conflict["status"], "failed")
+        self.assertEqual(conflict["full_config"]["status"], "failed")
         self.assertIn("冲突", conflict["full_config"]["error"])
         self.assertEqual(output.read_text(encoding="utf-8"), previous)
 
@@ -684,15 +758,22 @@ rules:
             {"name": "Airport C", "url": "https://c.example/sub", "use_for_dns": True},
         ]
         self.save_providers()
-        with patch.object(app, "download_provider_subscription", side_effect=[
-            subscription(["a.example", "a.example"]),
-            subscription(["c.example"], ["https://c-dns.example/query"]),
-        ]) as download:
+        responses = {
+            "Airport A": subscription(["a.example", "a.example"]),
+            "Airport C": subscription(["c.example"], ["https://c-dns.example/query"]),
+        }
+        # Workers can start in either order. The merged output must follow subscribe.json.
+        with patch.object(app, "download_provider_subscription",
+                          side_effect=lambda provider, ua: responses[provider["name"]]) as download:
             result = app.generate_full_openclash_config()
         self.assertTrue(result["ok"], result)
-        self.assertEqual([call.args[0]["name"] for call in download.call_args_list], ["Airport A", "Airport C"])
+        self.assertCountEqual([call.args[0]["name"] for call in download.call_args_list], responses.keys())
+        self.assertEqual([item["name"] for item in result["dns_providers"]], ["Airport A", "Airport C"])
         config = self.read_generated()
-        self.assertEqual(list(config["dns"]["proxy-server-nameserver-policy"]), ["a.example", "c.example"])
+        policy = config["dns"]["proxy-server-nameserver-policy"]
+        self.assertEqual(list(policy), ["a.example", "c.example"])
+        self.assertEqual(policy["a.example"], ["https://airport.example/dns-query"])
+        self.assertEqual(policy["c.example"], ["https://c-dns.example/query"])
         original_dns = yaml.safe_load(BASE_CONFIG.split("proxy-groups:", 1)[0])["dns"]
         for key, value in original_dns.items():
             self.assertEqual(config["dns"][key], value)
@@ -722,9 +803,13 @@ rules:
     def test_domain_dns_conflicts_fail(self):
         providers = [{**self.providers[0], "use_for_dns": True},
                      {"name": "Airport B", "use_for_dns": True}]
-        with patch.object(app, "download_provider_subscription", side_effect=[
-            subscription(["shared.example"]), subscription(["shared.example"], ["https://other.example/query"]),
-        ]), self.assertRaisesRegex(ValueError, "冲突"):
+        responses = {
+            "Airport A": subscription(["shared.example"]),
+            "Airport B": subscription(["shared.example"], ["https://other.example/query"]),
+        }
+        with patch.object(app, "download_provider_subscription",
+                          side_effect=lambda provider, ua: responses[provider["name"]]), \
+             self.assertRaisesRegex(ValueError, "冲突"):
             app.apply_provider_dns_policy("original", providers)
         baseline = {"dns": {"enable": True, "nameserver": ["1.1.1.1"],
                             "proxy-server-nameserver-policy": {"shared.example": ["9.9.9.9"]}}}

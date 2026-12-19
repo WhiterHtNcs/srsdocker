@@ -1,4 +1,5 @@
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from io import BytesIO
 import json
@@ -39,6 +40,24 @@ class JsonRequestBodyTests(unittest.TestCase):
 
 
 class WebAuthAndApiRoutingTests(unittest.TestCase):
+    def test_empty_subscription_requires_an_explicit_clear(self):
+        def submit(body):
+            handler = SimpleNamespace(path="/api/subscribe", check_auth=lambda: True,
+                                      read_json_body=lambda: body, send_json=Mock())
+            app.AppHandler.do_POST(handler)
+            return handler.send_json.call_args
+
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(app, "SUBSCRIBE_PATH", Path(temp) / "subscribe.json"):
+            original = {"providers": [{"name": "A", "url": "https://example.com/sub"}]}
+            app.save_subscribe_data(original)
+            for body in ({}, {"providers": []}, {"providers": [], "clear_existing": "false"}):
+                self.assertEqual(submit(body).kwargs["status"], HTTPStatus.BAD_REQUEST)
+                self.assertEqual(app.load_subscribe_data(), original)
+            self.assertTrue(submit({"providers": [], "clear_existing": True}).args[0]["ok"])
+            self.assertEqual(app.load_subscribe_data(), {"user_agent": "", "providers": []})
+            self.assertTrue(submit({"providers": []}).args[0]["ok"])
+
     def test_basic_auth_disabled_by_default_and_enforced_when_configured(self):
         with patch.dict("os.environ", {}, clear=False):
             os_env_backup = app.os.environ.pop("WEB_PASSWORD", None)
@@ -84,6 +103,47 @@ class WebAuthAndApiRoutingTests(unittest.TestCase):
 
 
 class RemoteSyncAndConcurrencyTests(unittest.TestCase):
+    def test_overlapping_config_posts_preserve_both_updates_and_cron_order(self):
+        saving = threading.Event()
+        release = threading.Event()
+        second_started = threading.Event()
+        save = app.save_config
+
+        def delayed_save(config):
+            if not saving.is_set():
+                saving.set()
+                self.assertTrue(release.wait(4))
+            save(config)
+
+        def post(payload):
+            handler = SimpleNamespace(path="/api/config", check_auth=lambda: True,
+                                      read_json_body=lambda: payload, send_json=Mock())
+            if "url_test" in payload:
+                second_started.set()
+            app.AppHandler.do_POST(handler)
+            return handler.send_json.call_args.args[0]
+
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(app, "CONFIG_PATH", Path(temp) / "config.json"), \
+             patch.object(app, "sync_cron_file", return_value=None) as cron:
+            save(app.DEFAULT_CONFIG)
+            with patch.object(app, "save_config", side_effect=delayed_save), ThreadPoolExecutor(2) as pool:
+                first = pool.submit(post, {"auto_update_cron": "1 7 * * *"})
+                try:
+                    self.assertTrue(saving.wait(2))
+                    second = pool.submit(post, {"url_test": {"interval": 301}})
+                    self.assertTrue(second_started.wait(2))
+                    with self.assertRaises(TimeoutError):
+                        second.result(timeout=0.1)
+                finally:
+                    release.set()
+                self.assertTrue(first.result()["ok"])
+                self.assertTrue(second.result()["ok"])
+            current = app.load_stored_config()
+            self.assertEqual(current["auto_update_cron"], "1 7 * * *")
+            self.assertEqual(current["url_test"]["interval"], 301)
+            self.assertEqual(cron.call_args.args[0], app.apply_environment_overrides(dict(current)))
+
     def test_remote_sync_uses_single_listing_skips_unchanged_sha_and_detects_missing(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

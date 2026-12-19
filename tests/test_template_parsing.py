@@ -209,6 +209,40 @@ custom_rules:
                 with self.assertRaisesRegex(ValueError, "重复"):
                     app.validate_generated_openclash_config(yaml.safe_dump(config))
 
+    def test_invalid_group_sources_and_cycles_preserve_previous_output(self):
+        output = app.OPENCLASH_DIR / app.OPENCLASH_ALL_FILENAME
+        output.write_text("previous", encoding="utf-8")
+        for fields, error in [
+            ("proxies: [Removed]", "Removed"),
+            ("use: [MissingProvider]", "MissingProvider"),
+            ("proxies: []", "没有候选项"),
+            ("proxies: null", "没有候选项"),
+            ("proxies: DIRECT", "数组"),
+            ("use: [null]", "数组"),
+            ("proxies: [Proxy]", "循环引用"),
+            ("proxies: [Other]\n  - {name: Other, type: select, proxies: [Proxy]}", "循环引用"),
+        ]:
+            with self.subTest(fields=fields):
+                self.write_template("rule_mapping: {Direct: Proxy}\n",
+                                    PREAMBLE.replace("proxies: [DIRECT]", fields))
+                result = app.generate_all_openclash_rules()
+                self.assertEqual(result["status"], "failed")
+                self.assertIn(error, result["full_config"]["error"])
+                self.assertEqual(output.read_text(encoding="utf-8"), "previous")
+
+    def test_group_sources_allow_forward_references_and_dynamic_selection(self):
+        config = {
+            "proxy-providers": {"Airport": {"type": "file", "path": "airport.yaml"}},
+            "proxies": [{"name": "Local", "type": "direct"}],
+            "proxy-groups": [
+                {"name": "First", "type": "select", "proxies": ["Next", "Local", "DIRECT"]},
+                {"name": "Next", "type": "select", "use": ["Airport"]},
+                *({"name": key, "type": "select", key: True}
+                  for key in ("include-all", "include-all-providers", "include-all-proxies")),
+            ],
+        }
+        app.validate_generated_openclash_config(yaml.safe_dump(config))
+
     def test_rule_reference_validation_accepts_builtins_nodes_and_complex_payloads(self):
         config = {
             "proxies": [{"name": "LocalProxy", "type": "direct"}],

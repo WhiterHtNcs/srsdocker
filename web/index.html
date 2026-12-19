@@ -4,434 +4,35 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>singbox-srs-generator</title>
-  <style>
-    *,
-    *::before,
-    *::after {
-      box-sizing: border-box;
-    }
-
-    :root {
-      color-scheme: light;
-      font-family: Arial, "Microsoft YaHei", sans-serif;
-      background: #f5f7fb;
-      color: #172033;
-    }
-
-    body {
-      margin: 0;
-    }
-
-    header {
-      background: #172033;
-      color: #fff;
-      padding: 20px 28px;
-    }
-
-    .tabs {
-      display: flex;
-      gap: 8px;
-      flex-wrap: wrap;
-      margin-top: 16px;
-    }
-
-    .tab-button {
-      background: transparent;
-      border: 1px solid #7f8da7;
-      color: #dfe8f7;
-      padding: 8px 12px;
-    }
-
-    .tab-button:hover,
-    .tab-button.active {
-      background: #fff;
-      border-color: #fff;
-      color: #172033;
-    }
-
-    .tab-panel[hidden] {
-      display: none;
-    }
-
-    main {
-      width: 100%;
-      max-width: 1100px;
-      margin: 0 auto;
-      padding: 28px;
-      display: grid;
-      gap: 20px;
-    }
-
-    section {
-      min-width: 0;
-      background: #fff;
-      border: 1px solid #d9dfeb;
-      border-radius: 8px;
-      padding: 20px;
-    }
-
-    h1,
-    h2,
-    h3 {
-      margin: 0;
-    }
-
-    h1 {
-      font-size: 24px;
-    }
-
-    h2 {
-      font-size: 18px;
-      margin-bottom: 16px;
-    }
-
-    h3 {
-      font-size: 15px;
-    }
-
-    label {
-      display: block;
-      font-weight: 700;
-      margin: 14px 0 6px;
-    }
-
-    input,
-    textarea {
-      box-sizing: border-box;
-      width: 100%;
-      border: 1px solid #bdc7d8;
-      border-radius: 6px;
-      padding: 10px 12px;
-      font: inherit;
-    }
-
-    input[type="checkbox"] {
-      width: auto;
-    }
-
-    textarea {
-      min-height: 220px;
-      resize: vertical;
-      font-family: Consolas, "Courier New", monospace;
-      line-height: 1.45;
-    }
-
-    .user-agent-input {
-      min-height: 84px;
-    }
-
-    button {
-      border: 0;
-      border-radius: 6px;
-      background: #2458d3;
-      color: #fff;
-      padding: 10px 14px;
-      font: inherit;
-      cursor: pointer;
-    }
-
-    button.secondary {
-      background: #46556f;
-    }
-
-    button.danger {
-      background: #b42318;
-    }
-
-    button:disabled {
-      cursor: not-allowed;
-      opacity: 0.6;
-    }
-
-    .actions {
-      display: flex;
-      gap: 10px;
-      flex-wrap: wrap;
-      margin-top: 14px;
-    }
-
-    .check-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-weight: 700;
-      margin-top: 14px;
-    }
-
-    .rules-layout {
-      display: grid;
-      grid-template-columns: 300px minmax(0, 1fr);
-      gap: 20px;
-      align-items: stretch;
-    }
-
-    .rules-layout > * {
-      min-width: 0;
-    }
-
-    .rules-panel {
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
-      width: 100%;
-    }
-
-    .rule-list {
-      border: 1px solid #d9dfeb;
-      border-radius: 8px;
-      flex: 1 1 auto;
-      min-height: 0;
-      width: 100%;
-      overflow-y: auto;
-      overflow-x: hidden;
-    }
-
-    #ruleForm {
-      min-width: 0;
-    }
-
-    .rule-item {
-      width: 100%;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      border: 0;
-      border-bottom: 1px solid #e6ebf3;
-      border-radius: 0;
-      background: #fff;
-      color: #172033;
-      margin: 0;
-      padding: 8px 10px;
-      text-align: left;
-      min-height: 36px;
-    }
-
-    .rule-select {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      flex: 1 1 auto;
-      min-width: 0;
-      border: 0;
-      border-radius: 0;
-      background: transparent;
-      color: inherit;
-      padding: 0;
-      text-align: left;
-    }
-
-    .rule-select:hover {
-      background: transparent;
-    }
-
-    .rule-item:hover,
-    .rule-item.active {
-      background: #edf3ff;
-    }
-
-    .rule-order-actions {
-      display: flex;
-      gap: 4px;
-      flex: 0 0 auto;
-    }
-
-    .rule-order-btn {
-      width: 24px;
-      height: 24px;
-      border-radius: 4px;
-      padding: 0;
-      background: #eef2f8;
-      color: #172033;
-      line-height: 1;
-    }
-
-    .rule-order-btn:hover {
-      background: #dce6f5;
-    }
-
-    .rule-name {
-      display: block;
-      font-weight: 700;
-      font-size: 13px;
-      line-height: 1.2;
-      min-width: 0;
-      overflow-wrap: anywhere;
-    }
-
-    .rule-meta {
-      display: block;
-      color: #5f6f89;
-      font-size: 12px;
-      line-height: 1.2;
-      flex: 0 0 auto;
-      white-space: nowrap;
-    }
-
-    .empty {
-      color: #5f6f89;
-      padding: 14px;
-    }
-
-    .status {
-      min-height: 22px;
-      color: #2458d3;
-      margin-top: 12px;
-      line-height: 1.6;
-      white-space: pre-line;
-      overflow-wrap: anywhere;
-    }
-
-    .hint {
-      color: #5f6f89;
-      font-size: 13px;
-      line-height: 1.5;
-      margin: 8px 0 0;
-      overflow-wrap: anywhere;
-    }
-
-    .subscription-list {
-      display: grid;
-      gap: 14px;
-      margin-top: 16px;
-    }
-
-    .provider-card {
-      border: 1px solid #d9dfeb;
-      border-radius: 8px;
-      padding: 16px;
-    }
-
-    .provider-heading {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-    }
-
-    .provider-order-actions {
-      display: flex;
-      gap: 4px;
-      margin-left: auto;
-    }
-
-    .provider-order-btn {
-      width: 28px;
-      height: 28px;
-      border-radius: 4px;
-      padding: 0;
-      background: #eef2f8;
-      color: #172033;
-      line-height: 1;
-    }
-
-    .provider-order-btn:hover {
-      background: #dce6f5;
-    }
-
-    .provider-grid {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(180px, 0.4fr);
-      gap: 0 14px;
-    }
-
-    .provider-grid .wide {
-      grid-column: 1 / -1;
-    }
-
-    .surfing-prefix {
-      min-width: 0;
-      margin: 14px 0 0;
-      padding: 0;
-      border: 0;
-    }
-
-    .surfing-prefix legend {
-      padding: 0;
-      margin-bottom: 6px;
-      font-weight: 700;
-    }
-
-    .surfing-prefix-options {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 4px 16px;
-      min-height: 40px;
-    }
-
-    .surfing-prefix-options .check-row {
-      margin: 0;
-      font-weight: 400;
-    }
-
-    .surfing-prefix-options input[type="radio"] {
-      width: auto;
-    }
-
-    .provider-options {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 12px 24px;
-      margin: 14px 0 6px;
-    }
-
-    .provider-options .check-row {
-      margin: 0;
-      max-width: 100%;
-    }
-
-    .provider-options input[type="checkbox"] {
-      flex-shrink: 0;
-    }
-
-    pre {
-      background: #101828;
-      color: #ecf2ff;
-      border-radius: 6px;
-      padding: 14px;
-      min-height: 90px;
-      overflow: auto;
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-    }
-
-    @media (max-width: 900px) {
-      .rules-layout {
-        grid-template-columns: 1fr;
-      }
-    }
-
-    @media (max-width: 760px) {
-      main {
-        padding: 18px;
-      }
-
-      .provider-grid {
-        grid-template-columns: 1fr;
-      }
-
-      .provider-grid .wide {
-        grid-column: auto;
-      }
-    }
-  </style>
+  <link rel="stylesheet" href="style.css">
+  <script src="sortable.js"></script>
 </head>
 <body>
   <header>
-    <h1>singbox-srs-generator</h1>
+    <h1>
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M2 21l14 8 14-8-14-8z" fill="#508aff"/>
+        <path d="M2 15l14 8 14-8-14-8z" fill="#80ddff" stroke="#15284b" stroke-width="1.5"/>
+        <path d="M2 9l14 8 14-8-14-8z" fill="#fff" stroke="#15284b" stroke-width="1.5"/>
+      </svg>singbox-srs-generator
+    </h1>
     <nav class="tabs" aria-label="主导航">
       <button class="tab-button active" type="button" data-tab="rules" role="tab" aria-selected="true">规则管理</button>
       <button class="tab-button" type="button" data-tab="config" role="tab" aria-selected="false">配置</button>
       <button class="tab-button" type="button" data-tab="urltest" role="tab" aria-selected="false">测速设置</button>
       <button class="tab-button" type="button" data-tab="subscribe" role="tab" aria-selected="false">订阅管理</button>
+      <button class="tab-button" type="button" data-tab="fallback" role="tab" aria-selected="false">故障转移</button>
     </nav>
   </header>
 
+  <div id="sortAnnouncement" class="sr-only" role="status"></div>
   <main>
     <section class="tab-panel" data-tab-panel="rules">
-      <h2>规则集管理</h2>
+      <div class="section-title">
+        <h2>规则集管理</h2>
+        <span id="ruleCount"></span>
+        <span class="sort-note">拖动左侧手柄排序，顺序自动保存</span>
+      </div>
       <div class="rules-layout">
         <div class="rules-panel">
           <div class="actions">
@@ -447,7 +48,10 @@
           <label for="ruleName">名称</label>
           <input id="ruleName" type="text" placeholder="example">
 
-          <label for="ruleContent">内容</label>
+          <div class="field-title">
+            <label for="ruleContent">内容</label>
+            <span id="lineCount">0 行</span>
+          </div>
           <textarea id="ruleContent" placeholder="geosite:google&#10;geoip:cn&#10;domain:example.com&#10;keyword:youtube&#10;ipasn:AS399358"></textarea>
 
           <div class="actions">
@@ -459,8 +63,11 @@
             <button id="deleteRuleBtn" class="danger" type="button" disabled>删除</button>
           </div>
 
-          <div id="status" class="status"></div>
-          <pre id="generateOutput">尚未生成</pre>
+          <div id="status" class="status" role="status"></div>
+          <div class="output-box">
+            <div class="output-title">生成结果</div>
+            <pre id="generateOutput">尚未生成</pre>
+          </div>
         </form>
       </div>
     </section>
@@ -543,13 +150,86 @@
         <button id="subscribeGenerateMobileBtn" class="secondary" type="button">生成 Mobile</button>
       </div>
       <div id="subscribeStatus" class="status" role="status" aria-live="polite"></div>
-      <p class="hint">使用每个机场右上角的上移、下移按钮调整顺序，完成后点击“保存订阅”。保存后需重新生成</p>
+      <p class="hint">拖动卡片左侧手柄排序，点击「保存订阅」后重新生成配置。</p>
 
       <div id="subscriptionList" class="subscription-list" aria-live="polite"></div>
     </section>
+
+    <section class="tab-panel" data-tab-panel="fallback" hidden>
+      <h2>Clash 故障转移</h2>
+      <p class="hint">拖动组或候选的左侧手柄排序，排在前面的候选优先使用。保存并生成后，在所属策略组中选中故障转移组即可启用。</p>
+      <p class="hint">机场选「全部」会沿用机场组的选点方式。勾选 AI 策略后可选国家，家宽组在「策略组」列表中。检测地址和超时沿用测速设置。</p>
+      <div class="actions">
+        <button id="addFallback" type="button" disabled>添加故障转移组</button>
+        <button id="saveFallback" type="button" disabled>保存配置</button>
+        <button id="reloadFallback" class="secondary" type="button">重新加载</button>
+        <button id="generateFallback" class="secondary" type="button" disabled>生成 Clash</button>
+      </div>
+      <div id="fallbackStatus" class="status" role="status" aria-live="polite"></div>
+      <div id="fallbackList" class="subscription-list"></div>
+    </section>
   </main>
 
+  <template id="fallbackCard">
+    <div class="provider-card">
+      <div class="provider-heading">
+        <h3></h3>
+        <button class="danger" type="button">删除组</button>
+      </div>
+      <div class="fallback-fields">
+        <label>组名<input class="group-name" maxlength="128" placeholder="例如 HighTraffic·故障转移"></label>
+        <label>所属策略组<select class="target"></select></label>
+        <label>检测间隔（秒）<input class="interval" type="number" min="10" max="86400"></label>
+      </div>
+      <div class="candidates"></div>
+      <div class="actions"><button type="button" class="add-candidate secondary">添加候选</button></div>
+    </div>
+  </template>
+
+  <template id="fallbackCandidate">
+    <div class="fallback-row">
+      <span class="fallback-rank"></span>
+      <select class="source" aria-label="机场或策略组"></select>
+      <select class="country" aria-label="国家"></select>
+      <button type="button" class="remove">移除</button>
+    </div>
+  </template>
+
   <script>
+    // Inline paths keep the controls usable offline without an icon font.
+    const glyphs = {
+      rules: "M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1",
+      config: "M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0",
+      urltest: "M3 18a10 10 0 1 1 18 0M12 14l5-6M13.5 14a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
+      subscribe: "M4 4a16 16 0 0 1 16 16M4 10a10 10 0 0 1 10 10M7 18a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
+      fallback: "M3 7h18l-4-4M21 17H3l4 4",
+      plus: "M5 12h14M12 5v14",
+      reload: "M20 4v6h-6M20 10a8 8 0 1 0-.7 6",
+      terminal: "M4 6l6 6-6 6M13 18h7",
+      save: "M4 3h13l4 4v14H3V3zM8 3v6h8V3M7 21v-8h10v8",
+      mobile: "M7 2h10a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1M11 18h2",
+      clash: "M3 4h18v13H3zM12 17v4M8 21h8",
+      trash: "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"
+    };
+    function addIcon(element, name) {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "icon");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("aria-hidden", "true");
+      svg.innerHTML = '<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" d="' + glyphs[name] + '"/>';
+      element.prepend(svg);
+    }
+    document.querySelectorAll("[data-tab]").forEach(tab => addIcon(tab, tab.dataset.tab));
+    for (const [name, selector] of Object.entries({
+      plus: "#newRuleBtn, #addProviderBtn, #addFallback",
+      reload: "#loadRulesBtn, [id^=reload]",
+      save: "#saveSubscribeBtn, #saveFallback, #saveConfigBtn, #saveUrlTestBtn",
+      terminal: ".output-title",
+      clash: "#generateOpenClashBtn, #subscribeGenerateOpenClashBtn, #generateFallback",
+      mobile: "#generateMobileBtn, #subscribeGenerateMobileBtn",
+      trash: "#deleteRuleBtn"
+    })) document.querySelectorAll(selector).forEach(element => addIcon(element, name));
+
     const geositeUrl = document.querySelector("#geositeUrl");
     const geoipUrl = document.querySelector("#geoipUrl");
     const githubToken = document.querySelector("#githubToken");
@@ -592,7 +272,8 @@
 
     let rules = [];
     let selectedRuleName = "";
-    let subscribeConfig = {user_agent: "", providers: []};
+    let subscriptionsReady = false;
+    let subscribeConfig = null;
     let providerCardId = 0;
 
     function setStatus(message) {
@@ -620,6 +301,7 @@
       document.querySelectorAll("[data-tab-panel]").forEach((panel) => {
         panel.hidden = panel.dataset.tabPanel !== tabName;
       });
+      if (tabName === "fallback" && !fallbackDirty) syncFallbackGroups();
     }
 
     function showGenerateResult(data) {
@@ -657,8 +339,7 @@
       });
     }
 
-    async function loadConfig() {
-      const config = await requestJson("/api/config");
+    function renderConfig(config) {
       geositeUrl.value = config.geosite_url || "";
       geoipUrl.value = config.geoip_url || "";
       githubToken.value = "";
@@ -673,12 +354,31 @@
       }
       autoUpdateEnabled.checked = Boolean(config.auto_update_enabled);
       autoUpdateCron.value = config.auto_update_cron || "0 4 * * *";
+    }
+
+    function renderUrlTest(config) {
       const urlTest = config.url_test || {};
       urlTestUrl.value = urlTest.url || "https://www.gstatic.com/generate_204";
       urlTestInterval.value = urlTest.interval ?? 300;
       urlTestTolerance.value = urlTest.tolerance ?? 50;
       urlTestTimeout.value = urlTest.timeout ?? 5000;
       urlTestLazy.checked = urlTest.lazy ?? true;
+    }
+
+    // Only update the requested form. The other tab may contain unsaved changes.
+    async function syncSettings(section = "both", payload = null) {
+      const panels = ["config", "urltest"].filter(key => section === "both" || section === key)
+        .map(key => document.querySelector(`[data-tab-panel="${key}"]`));
+      for (const panel of panels) panel.inert = true;
+      try {
+        const result = payload ? await postJson("/api/config", payload) : await requestJson("/api/config");
+        const config = payload ? result.effective_config : result;
+        if (section !== "urltest") renderConfig(config);
+        if (section !== "config") renderUrlTest(config);
+        return result;
+      } finally {
+        for (const panel of panels) panel.inert = false;
+      }
     }
 
     async function saveConfig() {
@@ -693,14 +393,8 @@
         payload.github_token = githubToken.value;
       }
 
-      saveConfigBtn.disabled = true;
-      try {
-        const result = await postJson("/api/config", payload);
-        setConfigStatus(`配置已保存到 ${result.config_path || "config.json"}。`);
-        await loadConfig();
-      } finally {
-        saveConfigBtn.disabled = false;
-      }
+      const result = await syncSettings("config", payload);
+      setConfigStatus(`配置已保存到 ${result.config_path || "config.json"}。`);
     }
 
     async function saveUrlTestConfig() {
@@ -713,9 +407,8 @@
           lazy: urlTestLazy.checked
         }
       };
-      const result = await postJson("/api/config", payload);
+      const result = await syncSettings("urltest", payload);
       setUrlTestStatus(`测速设置已保存。请重新生成 Clash 配置后生效（${result.config_path || "config.json"}）。`);
-      await loadConfig();
     }
 
     async function updateRemoteRules() {
@@ -755,27 +448,6 @@
       const title = document.createElement("h3");
       title.className = "provider-title";
 
-      const orderActions = document.createElement("div");
-      orderActions.className = "provider-order-actions";
-      const moveUp = document.createElement("button");
-      moveUp.type = "button";
-      moveUp.className = "provider-order-btn";
-      moveUp.dataset.action = "move-up";
-      moveUp.textContent = "▲";
-      moveUp.title = "上移机场";
-      moveUp.setAttribute("aria-label", "上移机场");
-      moveUp.addEventListener("click", () => moveProviderCard(card, -1));
-
-      const moveDown = document.createElement("button");
-      moveDown.type = "button";
-      moveDown.className = "provider-order-btn";
-      moveDown.dataset.action = "move-down";
-      moveDown.textContent = "▼";
-      moveDown.title = "下移机场";
-      moveDown.setAttribute("aria-label", "下移机场");
-      moveDown.addEventListener("click", () => moveProviderCard(card, 1));
-      orderActions.append(moveUp, moveDown);
-
       const removeButton = document.createElement("button");
       removeButton.type = "button";
       removeButton.className = "danger";
@@ -785,7 +457,7 @@
         updateProviderOrderControls();
         setSubscribeStatus("机场已删除，请点击“保存订阅”确认。");
       });
-      heading.append(title, orderActions, removeButton);
+      heading.append(sortHandle(card, "机场订阅", moveProviderCard), title, removeButton);
 
       const grid = document.createElement("div");
       grid.className = "provider-grid";
@@ -882,25 +554,16 @@
       const cards = [...subscriptionList.querySelectorAll(".provider-card")];
       cards.forEach((card, index) => {
         card.querySelector(".provider-title").textContent = `机场订阅 ${index + 1}`;
-        card.querySelector('[data-action="move-up"]').disabled = index === 0;
-        card.querySelector('[data-action="move-down"]').disabled = index === cards.length - 1;
       });
     }
 
-    function moveProviderCard(card, direction) {
-      const cards = [...subscriptionList.querySelectorAll(".provider-card")];
-      const index = cards.indexOf(card);
-      const targetIndex = index + direction;
-      if (targetIndex < 0 || targetIndex >= cards.length) {
-        return;
-      }
+    function moveListItem(list, from, to) {
+      const items = list.children;
+      list.insertBefore(items[from], from < to ? items[to].nextSibling : items[to]);
+    }
 
-      const target = cards[targetIndex];
-      if (direction < 0) {
-        subscriptionList.insertBefore(card, target);
-      } else {
-        subscriptionList.insertBefore(target, card);
-      }
+    function moveProviderCard(from, to) {
+      moveListItem(subscriptionList, from, to);
       updateProviderOrderControls();
       setSubscribeStatus("机场顺序已调整，请点击“保存订阅”确认。");
     }
@@ -941,29 +604,249 @@
       return {...subscribeConfig, user_agent: userAgent, providers};
     }
 
-    async function loadSubscriptions() {
-      const data = await requestJson("/api/subscribe");
-      subscribeConfig = data.subscribe || {user_agent: "", providers: []};
-      subscribeUserAgent.value = formatUserAgent(subscribeConfig.user_agent);
-      renderSubscriptions();
-    }
-
-    async function saveSubscriptions() {
-      const payload = collectSubscribeConfig();
-      saveSubscribeBtn.disabled = true;
+    async function syncSubscriptions(save = false) {
+      if (reloadSubscribeBtn.disabled || (save && !subscriptionsReady)) return;
+      const payload = save ? collectSubscribeConfig() : null;
+      if (save && subscribeConfig.providers.length && !payload.providers.length) {
+        // Only a loaded list from which the user removed every card may clear the file.
+        payload.clear_existing = true;
+      }
+      if (!save) subscriptionsReady = false;
+      subscriptionList.inert = true;
+      subscribeUserAgent.disabled = addProviderBtn.disabled = true;
+      saveSubscribeBtn.disabled = reloadSubscribeBtn.disabled = true;
+      updateGenerationButtons();
+      setSubscribeStatus(save ? "正在保存订阅…" : "正在加载订阅…");
       try {
-        const result = await postJson("/api/subscribe", payload);
-        subscribeConfig = result.subscribe || payload;
+        const result = save ? await postJson("/api/subscribe", payload) : await requestJson("/api/subscribe");
+        const next = result.subscribe;
+        if (!Array.isArray(next?.providers) ||
+            next.providers.some(value => !value || typeof value !== "object" || Array.isArray(value))) {
+          throw new Error("订阅列表格式无效，请检查 subscribe.json。");
+        }
+        subscribeConfig = next;
         subscribeUserAgent.value = formatUserAgent(subscribeConfig.user_agent);
         renderSubscriptions();
-        setSubscribeStatus(`订阅已保存到 ${result.subscribe_path || "subscribe.json"}。`);
+        subscriptionsReady = true;
+        setSubscribeStatus(save ? `订阅已保存到 ${result.subscribe_path || "subscribe.json"}。` : "");
+      } catch (error) {
+        setSubscribeStatus(save ? error.message : `订阅加载失败，请重新加载后再编辑。${error.message}`);
       } finally {
-        saveSubscribeBtn.disabled = false;
+        subscriptionList.inert = !subscriptionsReady;
+        subscribeUserAgent.disabled = addProviderBtn.disabled = saveSubscribeBtn.disabled = !subscriptionsReady;
+        reloadSubscribeBtn.disabled = false;
+        updateGenerationButtons();
       }
     }
 
+    const fallbackList = document.querySelector("#fallbackList");
+    const fallbackStatus = document.querySelector("#fallbackStatus");
+    const addFallback = document.querySelector("#addFallback");
+    const reloadFallback = document.querySelector("#reloadFallback");
+    const saveFallback = document.querySelector("#saveFallback");
+    const generateFallback = document.querySelector("#generateFallback");
+    let fallbackData = null;
+    let fallbackDirty = false;
+
+    function fallbackChanged() {
+      fallbackDirty = true;
+      updateGenerationButtons();
+      fallbackStatus.textContent = "有未保存的修改，请先保存配置再生成 Clash。";
+    }
+
+    function selectSavedOption(select, value) {
+      if (value && ![...select.options].some(option => option.value === value)) {
+        const stale = new Option("已失效 · " + value, value);
+        select.add(stale);
+        select.setCustomValidity("请替换失效的选项");
+        select.addEventListener("change", () => {
+          stale.remove();
+          select.setCustomValidity("");
+        }, {once: true});
+      }
+      select.value = value;
+    }
+
+    function reorder(items, from, to) {
+      const [item] = items.splice(from, 1);
+      items.splice(to, 0, item);
+    }
+
+    function updateCandidateRanks(list) {
+      [...list.children].forEach((row, i) => {
+        row.querySelector(".fallback-rank").textContent = i + 1;
+      });
+    }
+
+    function fallbackRow(group, index) {
+      const row = document.querySelector("#fallbackCandidate").content.firstElementChild.cloneNode(true);
+      const proxies = group.proxies;
+      const value = proxies[index];
+      row.querySelector(".fallback-rank").textContent = index + 1;
+      const source = row.querySelector(".source");
+      const country = row.querySelector(".country");
+      const airports = document.createElement("optgroup");
+      airports.label = "机场";
+      const policies = document.createElement("optgroup");
+      policies.label = "策略组";
+      let selected = value;
+      let region = "";
+      for (const [name, countries] of Object.entries(fallbackData.providers)) {
+        airports.append(new Option(name, name));
+        const match = countries.find(c => name + "·" + c === value);
+        if (match) {
+          selected = name;
+          region = match;
+        }
+      }
+      for (const name of fallbackData.policies) {
+        policies.append(new Option(name, name));
+      }
+      source.append(new Option("选择机场或策略组", ""), airports, policies);
+      selectSavedOption(source, selected);
+      function updateCountries(region) {
+        const providers = fallbackData.providers;
+        const countries = Object.hasOwn(providers, source.value) ? providers[source.value] : null;
+        country.replaceChildren(new Option(countries ? "全部" : "—", ""));
+        for (const name of countries || []) country.add(new Option(name, name));
+        country.value = region;
+        country.disabled = !countries?.length;
+      }
+      updateCountries(region);
+
+      // The same row survives sorting and deletion of its siblings.
+      const position = () => [...row.parentElement.children].indexOf(row);
+      source.onchange = () => {
+        proxies[position()] = source.value;
+        updateCountries("");
+        fallbackChanged();
+      };
+      country.onchange = () => {
+        proxies[position()] = country.value ? source.value + "·" + country.value : source.value;
+        fallbackChanged();
+      };
+      row.prepend(sortHandle(row, "候选", (from, to) => {
+        reorder(proxies, from, to);
+        moveListItem(row.parentElement, from, to);
+        updateCandidateRanks(row.parentElement);
+        fallbackChanged();
+      }));
+      row.querySelector(".remove").onclick = () => {
+        const list = row.parentElement;
+        proxies.splice(position(), 1);
+        row.remove();
+        updateCandidateRanks(list);
+        fallbackChanged();
+      };
+      return row;
+    }
+
+    function updateFallbackHeadings() {
+      if (!fallbackList.children.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = "暂无故障转移组。添加一组后，按顺序选择主用和备用线路。";
+        fallbackList.append(empty);
+        return;
+      }
+      [...fallbackList.children].forEach((card, i) => {
+        card.querySelector("h3").textContent = "故障转移组 " + (i + 1);
+      });
+    }
+
+    function createFallbackCard(group) {
+      const {groups, targets} = fallbackData;
+      const card = document.querySelector("#fallbackCard").content.firstElementChild.cloneNode(true);
+      card.querySelector(".provider-heading").prepend(sortHandle(card, "故障转移组", (from, to) => {
+        reorder(groups, from, to);
+        moveListItem(fallbackList, from, to);
+        updateFallbackHeadings();
+        fallbackChanged();
+      }));
+      const name = card.querySelector(".group-name");
+      const target = card.querySelector(".target");
+      const interval = card.querySelector(".interval");
+      target.add(new Option("选择所属策略组", ""));
+      for (const item of targets) target.add(new Option(item, item));
+      selectSavedOption(target, group.target);
+      name.value = group.name;
+      interval.value = group.interval;
+      name.oninput = () => { group.name = name.value; fallbackChanged(); };
+      interval.oninput = () => { group.interval = Number(interval.value); fallbackChanged(); };
+      target.onchange = () => {
+        if (!group.name || group.name === group.target + "·故障转移") {
+          group.name = target.value ? target.value + "·故障转移" : "";
+          name.value = group.name;
+        }
+        group.target = target.value;
+        fallbackChanged();
+      };
+      const list = card.querySelector(".candidates");
+      group.proxies.forEach((_, i) => list.append(fallbackRow(group, i)));
+      card.querySelector(".add-candidate").onclick = () => {
+        group.proxies.push("");
+        const row = fallbackRow(group, group.proxies.length - 1);
+        list.append(row);
+        row.querySelector(".source").focus();
+        fallbackChanged();
+      };
+      card.querySelector(".danger").onclick = () => {
+        groups.splice(groups.indexOf(group), 1);
+        card.remove();
+        updateFallbackHeadings();
+        fallbackChanged();
+      };
+      return card;
+    }
+
+    function renderFallbackGroups() {
+      fallbackList.replaceChildren(...fallbackData.groups.map(createFallbackCard));
+      updateFallbackHeadings();
+    }
+
+    async function syncFallbackGroups(save = false) {
+      if (reloadFallback.disabled) return;
+      reloadFallback.disabled = addFallback.disabled = saveFallback.disabled = generateFallback.disabled = true;
+      fallbackList.inert = true;
+      updateGenerationButtons();
+      fallbackStatus.textContent = save ? "正在保存…" : "正在加载策略组…";
+      try {
+        const url = "/api/fallback-groups";
+        fallbackData = save ? await postJson(url, {groups: fallbackData.groups}) : await requestJson(url);
+        fallbackDirty = false;
+        renderFallbackGroups();
+        fallbackStatus.textContent = fallbackList.querySelector("select:invalid")
+          ? "有选项已失效，请替换或移除后保存。"
+          : save ? "已保存到 fallback_groups.json，请点击「生成 Clash」。" : "";
+      } catch (error) {
+        fallbackStatus.textContent = error.message;
+      } finally {
+        fallbackList.inert = false;
+        reloadFallback.disabled = false;
+        addFallback.disabled = saveFallback.disabled = !fallbackData;
+        updateGenerationButtons();
+      }
+    }
+
+    addFallback.onclick = () => {
+      const group = {name: "", target: "", interval: 60, proxies: ["", ""]};
+      fallbackData.groups.push(group);
+      fallbackList.querySelector(".empty")?.remove();
+      fallbackList.append(createFallbackCard(group));
+      updateFallbackHeadings();
+      fallbackChanged();
+      fallbackList.lastElementChild.querySelector(".target").focus();
+    };
+    saveFallback.onclick = () => syncFallbackGroups(true);
+    reloadFallback.onclick = () => {
+      if (!fallbackDirty || confirm("重新加载会丢弃未保存的修改，继续吗？")) syncFallbackGroups();
+    };
+    const reportFallback = message => { fallbackStatus.textContent = message; };
+    generateFallback.onclick = () => generateOpenClashRules(reportFallback).catch(error => reportFallback(error.message));
+
     function renderRules() {
-      ruleList.innerHTML = "";
+      document.querySelector("#ruleCount").textContent = rules.length;
+      ruleList.replaceChildren();
 
       if (rules.length === 0) {
         const empty = document.createElement("div");
@@ -973,7 +856,7 @@
         return;
       }
 
-      for (const [index, rule] of rules.entries()) {
+      for (const rule of rules) {
         const item = document.createElement("div");
         item.className = "rule-item";
         if (rule.name === selectedRuleName) {
@@ -992,67 +875,63 @@
         meta.className = "rule-meta";
         meta.textContent = formatBytes(rule.size);
 
-        const orderActions = document.createElement("div");
-        orderActions.className = "rule-order-actions";
-
-        const moveUp = document.createElement("button");
-        moveUp.type = "button";
-        moveUp.className = "rule-order-btn";
-        moveUp.textContent = "▲";
-        moveUp.title = "上移";
-        moveUp.disabled = index === 0;
-        moveUp.addEventListener("click", () => moveRule(index, -1));
-
-        const moveDown = document.createElement("button");
-        moveDown.type = "button";
-        moveDown.className = "rule-order-btn";
-        moveDown.textContent = "▼";
-        moveDown.title = "下移";
-        moveDown.disabled = index === rules.length - 1;
-        moveDown.addEventListener("click", () => moveRule(index, 1));
-
         selectButton.append(name, meta);
         selectButton.addEventListener("click", () => selectRule(rule.name));
-        orderActions.append(moveUp, moveDown);
-        item.append(selectButton, orderActions);
+        item.append(sortHandle(item, rule.filename, moveRule), selectButton);
         ruleList.appendChild(item);
       }
     }
 
-    async function saveRuleOrder() {
-      const order = rules.map((rule) => rule.filename);
-      const result = await postJson("/api/rules/order", {order});
-      setStatus(`规则顺序已保存到 ${result.order_path || "config/order.json"}。`);
-    }
-
-    function moveRule(index, direction) {
-      const targetIndex = index + direction;
-      if (targetIndex < 0 || targetIndex >= rules.length) {
-        return;
-      }
-
-      const nextRules = [...rules];
-      const [rule] = nextRules.splice(index, 1);
-      nextRules.splice(targetIndex, 0, rule);
-      rules = nextRules;
+    // Serialize rapid keyboard or pointer reorders so older responses cannot win.
+    let orderSave = Promise.resolve();
+    let orderVersion = 0;
+    function moveRule(from, to) {
+      reorder(rules, from, to);
       renderRules();
-      saveRuleOrder().catch((error) => {
+      const order = rules.map(rule => rule.filename);
+      const version = ++orderVersion;
+      orderSave = orderSave.then(() => postJson("/api/rules/order", {order})).then(() => {
+        if (version === orderVersion) setStatus("规则顺序已保存。");
+      }).catch(async error => {
+        if (version !== orderVersion) return;
         setStatus(error.message);
-        loadRules().catch((loadError) => setStatus(loadError.message));
+        // Recover directly. Waiting on orderSave from inside its own catch would deadlock.
+        await readRules(version).catch(e => setStatus(e.message));
       });
     }
 
-    async function loadRules() {
+    async function readRules(version) {
       const data = await requestJson("/api/rules");
+      if (version !== orderVersion) return false;
       rules = data.rules || [];
       renderRules();
+      return true;
     }
 
+    async function loadRules() {
+      // A drag may also start while the GET is in flight. Ignore that stale snapshot.
+      while (true) {
+        const version = orderVersion;
+        await orderSave;
+        if (version === orderVersion && await readRules(version)) return;
+      }
+    }
+
+    function updateLineCount() {
+      const lines = ruleContent.value ? ruleContent.value.split("\n").length : 0;
+      document.querySelector("#lineCount").textContent = lines + " 行";
+    }
+    ruleContent.addEventListener("input", updateLineCount);
+
+    let editorVersion = 0;
+
     function resetEditor() {
+      editorVersion++;
       selectedRuleName = "";
       ruleName.disabled = false;
       ruleName.value = "";
       ruleContent.value = "";
+      updateLineCount();
       editorTitle.textContent = "新建规则集";
       saveRuleBtn.textContent = "创建";
       generateRuleBtn.disabled = true;
@@ -1069,10 +948,12 @@
         return;
       }
 
+      editorVersion++;
       selectedRuleName = rule.name;
       ruleName.disabled = true;
       ruleName.value = rule.name;
       ruleContent.value = rule.content;
+      updateLineCount();
       editorTitle.textContent = `编辑 ${rule.filename}`;
       saveRuleBtn.textContent = "保存";
       generateRuleBtn.disabled = false;
@@ -1082,41 +963,39 @@
     }
 
     async function saveRule() {
-      const payload = {
-        name: ruleName.value,
-        content: ruleContent.value
-      };
-
-      if (selectedRuleName) {
-        payload.name = selectedRuleName;
-        const result = await postJson("/api/rules/update", payload);
-        selectedRuleName = result.rule.name;
-        setStatus("规则集已保存。");
-      } else {
-        const result = await postJson("/api/rules/create", payload);
-        selectedRuleName = result.rule.name;
-        setStatus("规则集已创建。");
-      }
-
-      await loadRules();
-      if (selectedRuleName) {
-        selectRule(selectedRuleName);
+      if (saveRuleBtn.disabled) return;
+      const version = editorVersion;
+      const creating = !selectedRuleName;
+      const payload = {name: selectedRuleName || ruleName.value, content: ruleContent.value};
+      saveRuleBtn.disabled = true;
+      try {
+        const result = await postJson(creating ? "/api/rules/create" : "/api/rules/update", payload);
+        await loadRules();
+        // A late response can refresh the list, but must never replace a newer editor draft.
+        if (version !== editorVersion || (creating && ruleName.value !== payload.name)) return;
+        if (creating) {
+          selectedRuleName = result.rule.name;
+          ruleName.value = selectedRuleName;
+          ruleName.disabled = true;
+          editorTitle.textContent = `编辑 ${result.rule.filename}`;
+          saveRuleBtn.textContent = "保存";
+          generateRuleBtn.disabled = deleteRuleBtn.disabled = false;
+          renderRules();
+        }
+        setStatus(ruleContent.value !== payload.content ? "已保存提交的版本，当前还有未保存的修改。" :
+          creating ? "规则集已创建。" : "规则集已保存。");
+      } finally {
+        saveRuleBtn.disabled = false;
       }
     }
 
     async function deleteRule() {
-      if (!selectedRuleName) {
-        return;
-      }
-
-      if (!confirm(`确认删除 ${selectedRuleName}.txt？`)) {
-        return;
-      }
-
+      if (!selectedRuleName || !confirm(`确认删除 ${selectedRuleName}.txt？`)) return;
+      const version = editorVersion;
       await postJson("/api/rules/delete", {name: selectedRuleName});
-      resetEditor();
+      if (version === editorVersion) resetEditor();
       await loadRules();
-      setStatus("规则集已删除。");
+      if (!selectedRuleName) setStatus("规则集已删除。");
     }
 
     async function generateRule() {
@@ -1149,11 +1028,28 @@
       }
     }
 
-    function setConfigGenerationBusy(busy) {
-      generateOpenClashBtn.disabled = busy;
-      subscribeGenerateOpenClashBtn.disabled = busy;
+    let generatingConfig = false;
+    function updateGenerationButtons() {
+      const busy = generatingConfig || saveSubscribeBtn.disabled;
+      const reason = fallbackDirty ? "请先保存或重新加载故障转移配置" :
+        reloadFallback.disabled ? "正在同步故障转移配置" :
+        !subscriptionsReady ? "请先在订阅管理中重新加载订阅" : "";
+      for (const button of [generateOpenClashBtn, subscribeGenerateOpenClashBtn, generateFallback]) {
+        button.disabled = busy || Boolean(reason) || (button === generateFallback && !fallbackData);
+        button.title = reason;
+      }
       generateMobileBtn.disabled = busy;
       subscribeGenerateMobileBtn.disabled = busy;
+    }
+
+    function setConfigGenerationBusy(busy) {
+      generatingConfig = busy;
+      updateGenerationButtons();
+    }
+
+    function generationSummary(result) {
+      if (result.status === "partial") return "部分成功";
+      return result.ok ? "全部成功" : "失败";
     }
 
     function extraConfigMessages(result, items) {
@@ -1169,6 +1065,7 @@
     }
 
     async function generateOpenClashRules(reportStatus = setStatus) {
+      if (generateOpenClashBtn.disabled) return;
       reportStatus("正在生成 Clash YAML...");
       setConfigGenerationBusy(true);
       try {
@@ -1180,20 +1077,24 @@
         ]
           .filter((provider) => provider.source === "local")
           .map((provider) => provider.file))];
-        const summaryDetails = result.full_config?.ok
+        const summaryDetails = result.full_config?.path
           ? `（${result.full_config.proxy_providers?.length || 0} 个机场订阅${result.full_config.dns_providers?.length ? `，DNS 下发 ${result.full_config.dns_policy_count} 个节点域名` : ""}${result.full_config.hosts_providers?.length ? `，Hosts 下发 ${result.full_config.hosts_policy_count} 条` : ""}${localPolicyFiles.length ? `，使用本地配置：${localPolicyFiles.join("、")}` : ""}）`
           : "";
         const lines = [
-          `Clash 生成完成：成功 ${result.success_count} 个，失败 ${result.failure_count} 个${summaryDetails}`
+          `Clash 生成${generationSummary(result)}`,
+          `规则集转换成功 ${result.success_count} 个，失败 ${result.failure_count} 个${summaryDetails}`
         ];
-        if (result.full_config?.ok) {
-          lines.push(`OpenClash 配置已生成：${result.full_config.path || result.combined_output?.path || ""}`);
+        if (result.full_config?.path) {
+          lines.push(`OpenClash 配置已生成：${result.full_config.path}`);
         } else {
           if (result.combined_output?.path) {
             lines.push(`汇总文件已生成：${result.combined_output.path}`);
           }
-          if (result.full_config) {
+          if (result.full_config?.error) {
             lines.push(`OpenClash 配置生成失败：${result.full_config.error}`);
+          }
+          for (const item of result.results || []) {
+            if (!item.ok) lines.push(`${item.rule.filename} 转换失败：${item.error}`);
           }
         }
         lines.push(...extraConfigMessages(result.full_config, [
@@ -1213,7 +1114,7 @@
       try {
         const result = await postJson("/api/generate/mobile", {});
         showGenerateResult(result);
-        const messages = mobileConfigMessages(result);
+        const messages = [`Mobile 生成${generationSummary(result)}`, ...mobileConfigMessages(result)];
         if (result.dns_policy_count) {
           messages.push(`DNS 下发 ${result.dns_policy_count} 个节点域名`);
         }
@@ -1233,7 +1134,7 @@
     });
 
     reloadConfigBtn.addEventListener("click", () => {
-      loadConfig().then(() => setConfigStatus("配置已重新加载。")).catch((error) => setConfigStatus(error.message));
+      syncSettings("config").then(() => setConfigStatus("配置已重新加载。")).catch((error) => setConfigStatus(error.message));
     });
 
     remoteUpdateBtn.addEventListener("click", () => {
@@ -1245,7 +1146,7 @@
     });
 
     reloadUrlTestBtn.addEventListener("click", () => {
-      loadConfig().then(() => setUrlTestStatus("测速设置已重新加载。")).catch((error) => setUrlTestStatus(error.message));
+      syncSettings("urltest").then(() => setUrlTestStatus("测速设置已重新加载。")).catch((error) => setUrlTestStatus(error.message));
     });
 
     document.querySelectorAll("[data-tab]").forEach((button) => {
@@ -1262,13 +1163,8 @@
       setSubscribeStatus("请填写机场名称和订阅地址后保存。");
     });
 
-    saveSubscribeBtn.addEventListener("click", () => {
-      saveSubscriptions().catch((error) => setSubscribeStatus(error.message));
-    });
-
-    reloadSubscribeBtn.addEventListener("click", () => {
-      loadSubscriptions().then(() => setSubscribeStatus("订阅已重新加载。")).catch((error) => setSubscribeStatus(error.message));
-    });
+    saveSubscribeBtn.addEventListener("click", () => syncSubscriptions(true));
+    reloadSubscribeBtn.addEventListener("click", () => syncSubscriptions());
 
     subscribeGenerateOpenClashBtn.addEventListener("click", () => {
       generateOpenClashRules(setSubscribeStatus).catch((error) => setSubscribeStatus(error.message));
@@ -1309,7 +1205,7 @@
       generateMobileConfig();
     });
 
-    Promise.all([loadConfig(), loadRules(), loadSubscriptions()]).catch((error) => setStatus(error.message));
+    Promise.all([syncSettings(), loadRules(), syncSubscriptions()]).catch((error) => setStatus(error.message));
   </script>
 </body>
 </html>
