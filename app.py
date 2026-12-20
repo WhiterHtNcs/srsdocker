@@ -3146,21 +3146,30 @@ def validate_direct_port(entry):
     raise ValueError(f"ports.json 中包含无效端口配置：{entry!r}。")
 
 
-def normalize_ports_config(data):
-    entries = data.get("direct_ports", [])
+def normalize_port_list(entries, label):
     if not isinstance(entries, list):
-        raise ValueError("ports.json 中 direct_ports 必须是数组。")
-    match_source = data.get("openclash_match_source", False)
-    if not isinstance(match_source, bool):
-        raise ValueError("openclash_match_source 必须是布尔值。")
+        raise ValueError(f"{label}列表必须是数组。")
     ports = []
     for entry in entries:
-        port = validate_direct_port(entry)
+        try:
+            port = validate_direct_port(entry)
+        except ValueError as error:
+            raise ValueError(f"{label}校验失败。{error}") from error
         ports.append(int(port) if port.isdigit() else port)
-    return {
-        "direct_ports": list(dict.fromkeys(ports)),
-        "openclash_match_source": match_source,
-    }
+    return list(dict.fromkeys(ports))
+
+
+def normalize_ports_config(data):
+    direct = normalize_port_list(data.get("direct_ports", []), "目标端口")
+    if "source_ports" in data:
+        source = normalize_port_list(data["source_ports"], "源端口")
+    else:
+        # Older configs used the same list in both directions when enabled.
+        match_source = data.get("openclash_match_source", False)
+        if not isinstance(match_source, bool):
+            raise ValueError("openclash_match_source 必须是布尔值。")
+        source = direct.copy() if match_source else []
+    return {"direct_ports": direct, "source_ports": source}
 
 
 def read_ports_file():
@@ -3180,21 +3189,29 @@ def load_ports_config():
 
 
 def save_ports_config(payload):
-    if "direct_ports" not in payload:
-        raise ValueError("缺少 direct_ports 端口列表。")
+    if "direct_ports" not in payload and "source_ports" not in payload:
+        raise ValueError("请提供目标端口或源端口列表。")
     with CONFIG_LOCK:
         data = read_ports_file()
-        data["direct_ports"] = payload["direct_ports"]
-        if "openclash_match_source" in payload:
+        if "source_ports" in payload:
+            data["source_ports"] = payload["source_ports"]
+        elif "openclash_match_source" in payload:
+            # Support a save from an older client.
+            data.pop("source_ports", None)
             data["openclash_match_source"] = payload["openclash_match_source"]
+        elif "source_ports" not in data:
+            data["source_ports"] = normalize_ports_config(data)["source_ports"]
+        if "direct_ports" in payload:
+            data["direct_ports"] = payload["direct_ports"]
         ports = normalize_ports_config(data)
+        data.pop("openclash_match_source", None)
         data.update(ports)
         write_text_file_atomic(PORTS_PATH, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
         return ports
 
 
 def generate_rules_yaml(rule_mapping, custom_rules, direct_ports=None, rule_snapshot=None, converted_rules=None,
-                        *, match_source=False):
+                        *, source_ports=None):
     """Generate rules: YAML section with inline rules from rules/*.txt + custom_rules.
 
     Use cached conversions or captured contents when supplied; standalone calls
@@ -3216,14 +3233,12 @@ def generate_rules_yaml(rule_mapping, custom_rules, direct_ports=None, rule_snap
             lines.append(f"  - {dump_yaml_value(rule)}")
 
     # BT/PT direct ports from ports.json
-    if direct_ports:
-        direct_target = rule_mapping.get("Direct", "DIRECT")
-        directions = ("SRC-PORT", "DST-PORT") if match_source else ("DST-PORT",)
-        for direction in directions:
-            for port_range in direct_ports:
-                rule = f"{direction},{port_range},{direct_target}"
-                if rule not in custom_rules:
-                    lines.append(f"  - {dump_yaml_value(rule)}")
+    direct_target = rule_mapping.get("Direct", "DIRECT")
+    for direction, ports in (("SRC-PORT", source_ports), ("DST-PORT", direct_ports)):
+        for port_range in ports or []:
+            rule = f"{direction},{port_range},{direct_target}"
+            if rule not in custom_rules:
+                lines.append(f"  - {dump_yaml_value(rule)}")
 
     # Inline rules from each mapped rule file (in template definition order)
     for rule_name, proxy_group in rule_mapping.items():
@@ -3803,7 +3818,7 @@ def expand_clash_template(
     rule_snapshot,
     converted_rules,
     fallback_groups=None,
-    match_source=False,
+    source_ports=None,
 ):
     """Expand a Clash template preamble and append inline rules."""
     preamble, rule_mapping = expand_clash_preamble(
@@ -3815,7 +3830,7 @@ def expand_clash_template(
         preamble = apply_fallback_groups(preamble, fallback_groups, url_test_config)
     rules_yaml = generate_rules_yaml(
         rule_mapping, template.get("custom_rules", []), direct_ports,
-        rule_snapshot=rule_snapshot, converted_rules=converted_rules, match_source=match_source,
+        rule_snapshot=rule_snapshot, converted_rules=converted_rules, source_ports=source_ports,
     )
     return preamble + "\n\n" + rules_yaml.rstrip() + "\n", rule_mapping
 
@@ -3917,7 +3932,7 @@ def generate_full_openclash_config(rules_list=None, converted_rules=None):
             country_filters=country_filters,
             proxy_providers_yaml=proxy_providers_yaml,
             direct_ports=ports["direct_ports"],
-            match_source=ports["openclash_match_source"],
+            source_ports=ports["source_ports"],
             rule_snapshot=rule_snapshot,
             converted_rules=converted_rules,
             fallback_groups=fallback_groups,

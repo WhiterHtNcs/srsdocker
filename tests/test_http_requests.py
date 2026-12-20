@@ -50,29 +50,49 @@ class WebAuthAndApiRoutingTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp, \
              patch.object(app, "PORTS_PATH", Path(temp) / "ports.json"):
-            self.assertEqual(request().args[0], {"direct_ports": [], "openclash_match_source": False})
+            self.assertEqual(request().args[0], {"direct_ports": [], "source_ports": []})
             self.assertFalse(app.PORTS_PATH.exists())
             app.PORTS_PATH.write_text('{"direct_ports":[123], "other":1}', encoding="utf-8")
             response = request({"direct_ports": ["41644", 41644, "6881-6889", "80/443"],
-                                "openclash_match_source": True})
+                                "source_ports": ["30000-30999", "30000-30999", "65535"]})
             self.assertTrue(response.args[0]["ok"])
-            expected = {"direct_ports": [41644, "6881-6889", "80/443"], "openclash_match_source": True}
+            expected = {"direct_ports": [41644, "6881-6889", "80/443"], "source_ports": ["30000-30999", 65535]}
             self.assertEqual(request().args[0], expected)
             self.assertEqual(json.loads(app.PORTS_PATH.read_text()), {**expected, "other": 1})
             saved = app.PORTS_PATH.read_bytes()
             for payload in ({}, {"direct_ports": "123"}, {"direct_ports": [False]},
                             {"direct_ports": [0]}, {"direct_ports": ["65536"]},
                             {"direct_ports": ["3-1"]}, {"direct_ports": ["10/"]},
+                            {"source_ports": None}, {"source_ports": [True]},
+                            {"direct_ports": [22], "source_ports": ["30000-29999"]},
                             {"direct_ports": [], "openclash_match_source": "false"}):
                 with self.subTest(payload=payload):
                     self.assertEqual(request(payload).kwargs["status"], HTTPStatus.BAD_REQUEST)
                     self.assertEqual(app.PORTS_PATH.read_bytes(), saved)
             request({"direct_ports": []})
-            self.assertEqual(request().args[0], {"direct_ports": [], "openclash_match_source": True})
+            self.assertEqual(request().args[0], {"direct_ports": [], "source_ports": expected["source_ports"]})
+            request({"source_ports": []})
+            self.assertEqual(request().args[0], {"direct_ports": [], "source_ports": []})
             app.PORTS_PATH.write_text("{bad json")
             self.assertEqual(request().kwargs["status"], HTTPStatus.INTERNAL_SERVER_ERROR)
             self.assertEqual(request({"direct_ports": []}).kwargs["status"], HTTPStatus.BAD_REQUEST)
             self.assertEqual(app.PORTS_PATH.read_text(), "{bad json")
+
+    def test_legacy_port_switch_migrates_on_save_without_linking_future_edits(self):
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(app, "PORTS_PATH", Path(temp) / "ports.json"):
+            for enabled in (False, True):
+                old = {"direct_ports": [41644], "openclash_match_source": enabled}
+                app.PORTS_PATH.write_text(json.dumps(old))
+                source = [41644] if enabled else []
+                self.assertEqual(app.load_ports_config(), {"direct_ports": [41644], "source_ports": source})
+                self.assertEqual(json.loads(app.PORTS_PATH.read_text()), old)
+                app.save_ports_config({"direct_ports": [51413]})
+                self.assertEqual(json.loads(app.PORTS_PATH.read_text()),
+                                 {"direct_ports": [51413], "source_ports": source})
+            app.save_ports_config({"direct_ports": [123], "openclash_match_source": True})
+            self.assertEqual(app.load_ports_config(), {"direct_ports": [123], "source_ports": [123]})
+            self.assertEqual(app.normalize_ports_config({**old, "source_ports": []})["source_ports"], [])
 
     def test_empty_subscription_requires_an_explicit_clear(self):
         def submit(body):

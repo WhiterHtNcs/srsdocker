@@ -183,7 +183,8 @@ h3 { font-size: 15px; line-height: 1.5; }
 .field-title { margin: 15px 0 7px; }
 .field-title label { margin: 0; }
 #portsForm { padding-bottom: 20px; margin-bottom: 20px; border-bottom: 1px solid var(--line); }
-#directPorts { min-height: 64px; }
+.port-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
+.port-fields textarea { min-height: 64px; }
 .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 label, legend { display: block; font-size: 13px; font-weight: 600; margin: 15px 0 7px; }
 input, select, textarea {
@@ -432,7 +433,7 @@ pre {
   .rules-panel { padding: 0 0 14px; border: 0; border-bottom: 1px solid var(--line); }
   .tabs { gap: 4px; }
   .tab-button { padding-inline: 10px; }
-  .provider-grid, .fallback-fields { grid-template-columns: minmax(0, 1fr); }
+  .provider-grid, .fallback-fields, .port-fields { grid-template-columns: minmax(0, 1fr); }
   .fallback-fields label { margin-bottom: 0; }
   .candidates { margin-top: 14px; }
 }
