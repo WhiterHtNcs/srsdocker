@@ -40,6 +40,40 @@ class JsonRequestBodyTests(unittest.TestCase):
 
 
 class WebAuthAndApiRoutingTests(unittest.TestCase):
+    def test_ports_api_validates_and_saves_only_the_port_settings(self):
+        def request(payload=None):
+            handler = SimpleNamespace(path="/api/ports", check_auth=lambda: True,
+                                      read_json_body=lambda: payload, send_json=Mock())
+            method = app.AppHandler.do_GET if payload is None else app.AppHandler.do_POST
+            method(handler)
+            return handler.send_json.call_args
+
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(app, "PORTS_PATH", Path(temp) / "ports.json"):
+            self.assertEqual(request().args[0], {"direct_ports": [], "openclash_match_source": False})
+            self.assertFalse(app.PORTS_PATH.exists())
+            app.PORTS_PATH.write_text('{"direct_ports":[123], "other":1}', encoding="utf-8")
+            response = request({"direct_ports": ["41644", 41644, "6881-6889", "80/443"],
+                                "openclash_match_source": True})
+            self.assertTrue(response.args[0]["ok"])
+            expected = {"direct_ports": [41644, "6881-6889", "80/443"], "openclash_match_source": True}
+            self.assertEqual(request().args[0], expected)
+            self.assertEqual(json.loads(app.PORTS_PATH.read_text()), {**expected, "other": 1})
+            saved = app.PORTS_PATH.read_bytes()
+            for payload in ({}, {"direct_ports": "123"}, {"direct_ports": [False]},
+                            {"direct_ports": [0]}, {"direct_ports": ["65536"]},
+                            {"direct_ports": ["3-1"]}, {"direct_ports": ["10/"]},
+                            {"direct_ports": [], "openclash_match_source": "false"}):
+                with self.subTest(payload=payload):
+                    self.assertEqual(request(payload).kwargs["status"], HTTPStatus.BAD_REQUEST)
+                    self.assertEqual(app.PORTS_PATH.read_bytes(), saved)
+            request({"direct_ports": []})
+            self.assertEqual(request().args[0], {"direct_ports": [], "openclash_match_source": True})
+            app.PORTS_PATH.write_text("{bad json")
+            self.assertEqual(request().kwargs["status"], HTTPStatus.INTERNAL_SERVER_ERROR)
+            self.assertEqual(request({"direct_ports": []}).kwargs["status"], HTTPStatus.BAD_REQUEST)
+            self.assertEqual(app.PORTS_PATH.read_text(), "{bad json")
+
     def test_empty_subscription_requires_an_explicit_clear(self):
         def submit(body):
             handler = SimpleNamespace(path="/api/subscribe", check_auth=lambda: True,

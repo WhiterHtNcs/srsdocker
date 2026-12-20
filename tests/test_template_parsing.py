@@ -481,6 +481,23 @@ custom_rules:
             self.assertFalse(failed["ok"])
             self.assertEqual(output.read_text(encoding="utf-8"), previous)
 
+    def test_port_edits_update_source_rules_only_in_openclash(self):
+        self.write_template("rule_mapping: {Direct: DIRECT}\ncustom_rules: ['DST-PORT,53,DIRECT', 'MATCH,DIRECT']\n")
+        app.get_clashmihomo_template_path().write_bytes(app.TEMPLATE_PATH.read_bytes())
+        for ports, match_source in [([41644, 51413], True), (["6881-6889"], False), ([], True)]:
+            with self.subTest(ports=ports, match_source=match_source):
+                app.save_ports_config({"direct_ports": ports, "openclash_match_source": match_source})
+                result = app.generate_full_openclash_config()
+                self.assertTrue(result["ok"], result)
+                openclash = app.OPENCLASH_DIR / app.OPENCLASH_ALL_FILENAME
+                for output in (openclash, app.get_clashmihomo_output_path()):
+                    rules = yaml.safe_load(output.read_text(encoding="utf-8"))["rules"]
+                    expected = ["DST-PORT,53,DIRECT"]
+                    if match_source and output == openclash:
+                        expected.extend(f"SRC-PORT,{p},DIRECT" for p in ports)
+                    expected.extend(f"DST-PORT,{p},DIRECT" for p in ports)
+                    self.assertEqual(rules, expected + ["DOMAIN-SUFFIX,example.com,DIRECT", "MATCH,DIRECT"])
+
     def test_standalone_full_config_fails_instead_of_dropping_invalid_rule_file(self):
         self.write_template("rule_mapping: {Direct: DIRECT}\ncustom_rules: ['MATCH,DIRECT']\n")
         (app.RULES_DIR / "Direct.txt").write_text("ipasn:invalid\n", encoding="utf-8")

@@ -33,6 +33,7 @@
 |-- mapping/               # 运行时数据（gitignored）
 |   |-- bin/               # sing-box 二进制文件
 |   |-- config/            # 订阅、模板、country_filter.json、residential_filter.json 等运行时配置
+|   |   |-- ports.json     # Clash 直连端口及 OpenClash 源端口开关
 |   |   |-- clash/         # OpenClash / ClashMihomo 模板（openclash_template.yaml、clashmihomo_template.yaml）
 |   |   |-- mobile/        # 手机端模板（surfing_template.yaml、shadowrocket_template.conf）
 |   |   `-- providers/     # 下载的机场完整订阅配置，命名为 机场名.yaml
@@ -205,6 +206,14 @@ python app.py
 ]
 ```
 
+### Clash 直连端口
+
+在 **配置 → Clash 直连端口** 中输入端口或范围，用逗号、空格或换行分隔，例如 `41644, 51413, 6881-6889`。点击「保存端口」写入 `mapping/config/ports.json`，再点击「生成 Clash」并在客户端重新加载配置。清空输入框并保存会移除该列表生成的规则。
+
+- `direct_ports` 同时用于 OpenClash 和 ClashMihomo，生成目标端口规则 `DST-PORT`。端口范围为 1–65535，也支持 `80/443` 这样的组合。
+- 开启「OpenClash 同时匹配源端口」后，OpenClash 还会用同一列表生成 `SRC-PORT`。旧配置省略 `openclash_match_source` 时默认关闭。PT 客户端若使用随机出站端口，仅填写监听端口无法覆盖全部连接。
+- 端口规则使用模板的 `rule_mapping.Direct`，默认指向 `DIRECT`。模板中的自定义规则仍然优先匹配（`MATCH` 除外）。若原先在 `custom_rules` 手写了 PT 端口，改用页面管理时应移除对应的手写规则，避免改端口后旧规则继续生效。
+
 ### `mapping/config/clash/openclash_template.yaml` 与 `clashmihomo_template.yaml`
 
 OpenClash 与 ClashMihomo 配置模板，**私人配置，不提交 Git**（兼容读取旧路径 `mapping/config/template.yaml`）。当 `mapping/config/clash/clashmihomo_template.yaml` 存在时，生成 Clash 配置会复用同一份订阅、规则快照和 DNS 下发策略，同步生成 `mapping/rule-set/clash/clashmihomo.yaml`。模板包含：
@@ -332,6 +341,7 @@ generate_all_openclash_rules()
 | 路径 | 方法 | 说明 |
 |------|------|------|
 | `/api/config` | GET / POST | 获取或更新远程规则与定时任务配置 |
+| `/api/ports` | GET / POST | 读取或保存 `direct_ports` 数组与可选的 `openclash_match_source` 布尔值 |
 | `/api/subscribe` | GET / POST | 获取或保存机场订阅、全局 User-Agent 与 AI、家宽、DNS、测速开关 |
 | `/api/rules` | GET | 获取规则列表 |
 | `/api/rules/order` | GET / POST | 获取或更新规则显示顺序 |

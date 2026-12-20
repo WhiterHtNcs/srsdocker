@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>singbox-srs-generator</title>
+  <title>SRS Docker</title>
   <link rel="stylesheet" href="style.css">
   <script src="sortable.js"></script>
 </head>
@@ -14,7 +14,7 @@
         <path d="M2 21l14 8 14-8-14-8z" fill="#508aff"/>
         <path d="M2 15l14 8 14-8-14-8z" fill="#80ddff" stroke="#15284b" stroke-width="1.5"/>
         <path d="M2 9l14 8 14-8-14-8z" fill="#fff" stroke="#15284b" stroke-width="1.5"/>
-      </svg>singbox-srs-generator
+      </svg>SRS Docker
     </h1>
     <nav class="tabs" aria-label="主导航">
       <button class="tab-button active" type="button" data-tab="rules" role="tab" aria-selected="true">规则管理</button>
@@ -74,6 +74,26 @@
 
     <section class="tab-panel" data-tab-panel="config" hidden>
       <h2>配置</h2>
+      <form id="portsForm">
+        <h3>Clash 直连端口</h3>
+        <label for="directPorts">目标端口（OpenClash 和 ClashMihomo）</label>
+        <textarea id="directPorts" rows="2" spellcheck="false" disabled
+          aria-describedby="portsHint" placeholder="41644, 51413, 6881-6889"></textarea>
+        <p id="portsHint" class="hint">填写 1–65535 的端口或范围，用逗号、空格或换行分隔。留空并保存可清除端口列表。</p>
+        <label class="check-row" for="matchSourcePorts">
+          <input id="matchSourcePorts" type="checkbox" disabled>
+          OpenClash 同时匹配源端口
+        </label>
+        <p class="hint">适用于固定出站源端口的 PT 客户端。所有设备使用相同端口的连接都会匹配。</p>
+        <div class="actions">
+          <button id="savePortsBtn" type="submit" disabled>保存端口</button>
+          <button id="reloadPortsBtn" class="secondary" type="button">重新加载端口</button>
+          <button id="portsOpenClashBtn" class="secondary" type="button" disabled>生成 Clash</button>
+        </div>
+        <div id="portsStatus" class="status" role="status" aria-live="polite"></div>
+      </form>
+
+      <h3>远程规则与自动更新</h3>
       <label for="geositeUrl">geosite JSON 目录地址</label>
       <input id="geositeUrl" type="url" placeholder="https://api.github.com/repos/MetaCubeX/meta-rules-dat/contents/geo/geosite?ref=sing">
       <p class="hint">默认：MetaCubeX/meta-rules-dat 的 sing 分支 geosite JSON 目录。</p>
@@ -223,9 +243,9 @@
     for (const [name, selector] of Object.entries({
       plus: "#newRuleBtn, #addProviderBtn, #addFallback",
       reload: "#loadRulesBtn, [id^=reload]",
-      save: "#saveSubscribeBtn, #saveFallback, #saveConfigBtn, #saveUrlTestBtn",
+      save: "#saveSubscribeBtn, #saveFallback, #saveConfigBtn, #saveUrlTestBtn, #savePortsBtn",
       terminal: ".output-title",
-      clash: "#generateOpenClashBtn, #subscribeGenerateOpenClashBtn, #generateFallback",
+      clash: "#generateOpenClashBtn, #subscribeGenerateOpenClashBtn, #generateFallback, #portsOpenClashBtn",
       mobile: "#generateMobileBtn, #subscribeGenerateMobileBtn",
       trash: "#deleteRuleBtn"
     })) document.querySelectorAll(selector).forEach(element => addIcon(element, name));
@@ -241,6 +261,15 @@
     const reloadConfigBtn = document.querySelector("#reloadConfigBtn");
     const remoteUpdateBtn = document.querySelector("#remoteUpdateBtn");
     const remoteOutput = document.querySelector("#remoteOutput");
+    const portsForm = document.querySelector("#portsForm");
+    const directPorts = document.querySelector("#directPorts");
+    const matchSourcePorts = document.querySelector("#matchSourcePorts");
+    const savePortsBtn = document.querySelector("#savePortsBtn");
+    const reloadPortsBtn = document.querySelector("#reloadPortsBtn");
+    const portsOpenClashBtn = document.querySelector("#portsOpenClashBtn");
+    const portsStatus = document.querySelector("#portsStatus");
+    let portsReady = false;
+    let portsDirty = false;
     const urlTestUrl = document.querySelector("#urlTestUrl");
     const urlTestInterval = document.querySelector("#urlTestInterval");
     const urlTestTolerance = document.querySelector("#urlTestTolerance");
@@ -338,6 +367,50 @@
         body: JSON.stringify(payload)
       });
     }
+
+    function reportPorts(message) {
+      portsStatus.textContent = message;
+    }
+
+    async function syncPorts(save = false) {
+      if (reloadPortsBtn.disabled || (save && !portsReady)) return;
+      if (!save) portsReady = false;
+      directPorts.disabled = matchSourcePorts.disabled = savePortsBtn.disabled = reloadPortsBtn.disabled = true;
+      updateGenerationButtons();
+      reportPorts(save ? "正在保存端口…" : "正在加载端口…");
+      try {
+        const result = save ? await postJson("/api/ports", {
+          direct_ports: directPorts.value.split(/[\s,，]+/).filter(Boolean),
+          openclash_match_source: matchSourcePorts.checked
+        }) : await requestJson("/api/ports");
+        if (!Array.isArray(result.direct_ports)) throw new Error("端口列表格式无效。");
+        directPorts.value = result.direct_ports.join(", ");
+        matchSourcePorts.checked = result.openclash_match_source === true;
+        portsReady = true;
+        portsDirty = false;
+        reportPorts(save ? "端口已保存到 ports.json，请生成 Clash 并重新加载配置。" : "");
+      } catch (error) {
+        reportPorts((save ? "端口保存失败。" : "端口加载失败。") + error.message);
+      } finally {
+        directPorts.disabled = matchSourcePorts.disabled = savePortsBtn.disabled = !portsReady;
+        reloadPortsBtn.disabled = false;
+        updateGenerationButtons();
+      }
+    }
+
+    portsForm.addEventListener("input", () => {
+      portsDirty = true;
+      reportPorts("端口有未保存的修改。");
+      updateGenerationButtons();
+    });
+    portsForm.addEventListener("submit", event => {
+      event.preventDefault();
+      syncPorts(true);
+    });
+    reloadPortsBtn.onclick = () => {
+      if (!portsDirty || confirm("重新加载会丢弃未保存的端口修改，继续吗？")) syncPorts();
+    };
+    portsOpenClashBtn.onclick = () => generateOpenClashRules(reportPorts).catch(error => reportPorts(error.message));
 
     function renderConfig(config) {
       geositeUrl.value = config.geosite_url || "";
@@ -1031,11 +1104,14 @@
     let generatingConfig = false;
     function updateGenerationButtons() {
       const busy = generatingConfig || saveSubscribeBtn.disabled;
-      const reason = fallbackDirty ? "请先保存或重新加载故障转移配置" :
+      const reason = portsDirty ? "请先保存或重新加载端口" :
+        reloadPortsBtn.disabled ? "正在同步端口配置" :
+        fallbackDirty ? "请先保存或重新加载故障转移配置" :
         reloadFallback.disabled ? "正在同步故障转移配置" :
         !subscriptionsReady ? "请先在订阅管理中重新加载订阅" : "";
-      for (const button of [generateOpenClashBtn, subscribeGenerateOpenClashBtn, generateFallback]) {
-        button.disabled = busy || Boolean(reason) || (button === generateFallback && !fallbackData);
+      for (const button of [generateOpenClashBtn, subscribeGenerateOpenClashBtn, generateFallback, portsOpenClashBtn]) {
+        button.disabled = busy || Boolean(reason) || (button === generateFallback && !fallbackData)
+          || (button === portsOpenClashBtn && !portsReady);
         button.title = reason;
       }
       generateMobileBtn.disabled = busy;
@@ -1205,7 +1281,7 @@
       generateMobileConfig();
     });
 
-    Promise.all([syncSettings(), loadRules(), syncSubscriptions()]).catch((error) => setStatus(error.message));
+    Promise.all([syncSettings(), syncPorts(), loadRules(), syncSubscriptions()]).catch((error) => setStatus(error.message));
   </script>
 </body>
 </html>
