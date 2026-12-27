@@ -3144,7 +3144,7 @@ def validate_direct_port(entry):
         return str(entry)
     if isinstance(entry, str):
         text = entry.strip()
-        if text and re.fullmatch(r"\d{1,5}(?:[-/]\d{1,5})*", text):
+        if text and re.fullmatch(r"[0-9]{1,5}(?:[-/][0-9]{1,5})*", text):
             for part in text.split("/"):
                 if "-" in part:
                     bounds = part.split("-")
@@ -3161,23 +3161,72 @@ def validate_direct_port(entry):
     raise ValueError(f"ports.json 中包含无效端口配置：{entry!r}。")
 
 
-def load_ports_config():
-    """Read ports.json and return validated list of direct port ranges."""
+def normalize_port_list(entries, label):
+    if not isinstance(entries, list):
+        raise ValueError(f"{label}列表必须是数组。")
+    ports = []
+    for entry in entries:
+        try:
+            port = validate_direct_port(entry)
+        except ValueError as error:
+            raise ValueError(f"{label}校验失败。{error}") from error
+        ports.append(int(port) if port.isdigit() else port)
+    return list(dict.fromkeys(ports))
+
+
+def normalize_ports_config(data):
+    direct = normalize_port_list(data.get("direct_ports", []), "目标端口")
+    if "source_ports" in data:
+        source = normalize_port_list(data["source_ports"], "源端口")
+    else:
+        # Older configs used the same list in both directions when enabled.
+        match_source = data.get("openclash_match_source", False)
+        if not isinstance(match_source, bool):
+            raise ValueError("openclash_match_source 必须是布尔值。")
+        source = direct.copy() if match_source else []
+    return {"direct_ports": direct, "source_ports": source}
+
+
+def read_ports_file():
     if not PORTS_PATH.exists():
-        return []
+        return {}
     try:
         data = json.loads(PORTS_PATH.read_text(encoding="utf-8-sig"))
     except (ValueError, OSError) as error:
         raise ValueError("无法读取 ports.json，请检查文件和 JSON 格式。") from error
     if not isinstance(data, dict):
         raise ValueError("ports.json 顶层必须是 JSON 对象。")
-    direct_ports = data.get("direct_ports", [])
-    if not isinstance(direct_ports, list):
-        raise ValueError("ports.json 中 direct_ports 必须是数组。")
-    return [validate_direct_port(item) for item in direct_ports]
+    return data
 
 
-def generate_rules_yaml(rule_mapping, custom_rules, direct_ports=None, rule_snapshot=None, converted_rules=None):
+def load_ports_config():
+    return normalize_ports_config(read_ports_file())
+
+
+def save_ports_config(payload):
+    if "direct_ports" not in payload and "source_ports" not in payload:
+        raise ValueError("请提供目标端口或源端口列表。")
+    with CONFIG_LOCK:
+        data = read_ports_file()
+        if "source_ports" in payload:
+            data["source_ports"] = payload["source_ports"]
+        elif "openclash_match_source" in payload:
+            # Support a save from an older client.
+            data.pop("source_ports", None)
+            data["openclash_match_source"] = payload["openclash_match_source"]
+        elif "source_ports" not in data:
+            data["source_ports"] = normalize_ports_config(data)["source_ports"]
+        if "direct_ports" in payload:
+            data["direct_ports"] = payload["direct_ports"]
+        ports = normalize_ports_config(data)
+        data.pop("openclash_match_source", None)
+        data.update(ports)
+        write_text_file_atomic(PORTS_PATH, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        return ports
+
+
+def generate_rules_yaml(rule_mapping, custom_rules, direct_ports=None, rule_snapshot=None, converted_rules=None,
+                        *, source_ports=None):
     """Generate rules: YAML section with inline rules from rules/*.txt + custom_rules.
 
     Use cached conversions or captured contents when supplied; standalone calls
@@ -3199,10 +3248,12 @@ def generate_rules_yaml(rule_mapping, custom_rules, direct_ports=None, rule_snap
             lines.append(f"  - {dump_yaml_value(rule)}")
 
     # BT/PT direct ports from ports.json
-    if direct_ports:
-        direct_target = rule_mapping.get("Direct", "DIRECT")
-        for port_range in direct_ports:
-            lines.append(f"  - {dump_yaml_value(f'DST-PORT,{port_range},{direct_target}')}")
+    direct_target = rule_mapping.get("Direct", "DIRECT")
+    for direction, ports in (("SRC-PORT", source_ports), ("DST-PORT", direct_ports)):
+        for port_range in ports or []:
+            rule = f"{direction},{port_range},{direct_target}"
+            if rule not in custom_rules:
+                lines.append(f"  - {dump_yaml_value(rule)}")
 
     # Inline rules from each mapped rule file (in template definition order)
     for rule_name, proxy_group in rule_mapping.items():
@@ -3783,6 +3834,7 @@ def expand_clash_template(
     rule_snapshot,
     converted_rules,
     fallback_groups=None,
+    source_ports=None,
 ):
     """Expand a Clash template preamble and append inline rules."""
     preamble, rule_mapping = expand_clash_preamble(
@@ -3794,7 +3846,7 @@ def expand_clash_template(
         preamble = apply_fallback_groups(preamble, fallback_groups, url_test_config)
     rules_yaml = generate_rules_yaml(
         rule_mapping, template.get("custom_rules", []), direct_ports,
-        rule_snapshot=rule_snapshot, converted_rules=converted_rules,
+        rule_snapshot=rule_snapshot, converted_rules=converted_rules, source_ports=source_ports,
     )
     return preamble + "\n\n" + rules_yaml.rstrip() + "\n", rule_mapping
 
@@ -3888,7 +3940,7 @@ def generate_full_openclash_config(rules_list=None, converted_rules=None):
     # Step 3: Render OpenClash template
     proxy_providers_yaml = generate_proxy_providers_yaml(providers, global_ua) if providers else ""
     try:
-        direct_ports = load_ports_config()
+        ports = load_ports_config()
         full_yaml, rule_mapping = expand_clash_template(
             template,
             effective_names=effective_names,
@@ -3896,7 +3948,8 @@ def generate_full_openclash_config(rules_list=None, converted_rules=None):
             url_test_config=url_test_config,
             country_filters=country_filters,
             proxy_providers_yaml=proxy_providers_yaml,
-            direct_ports=direct_ports,
+            direct_ports=ports["direct_ports"],
+            source_ports=ports["source_ports"],
             rule_snapshot=rule_snapshot,
             converted_rules=converted_rules,
             fallback_groups=fallback_groups,
@@ -3924,7 +3977,7 @@ def generate_full_openclash_config(rules_list=None, converted_rules=None):
             url_test_config=url_test_config,
             country_filters=country_filters,
             proxy_providers_yaml=proxy_providers_yaml,
-            direct_ports=direct_ports,
+            direct_ports=ports["direct_ports"],
             rule_snapshot=rule_snapshot,
             converted_rules=converted_rules,
             dns_policy=dns_policy,
@@ -4035,6 +4088,13 @@ class AppHandler(SimpleHTTPRequestHandler):
             self.send_json(public_config(load_config()))
             return
 
+        if parsed.path == "/api/ports":
+            try:
+                self.send_json(load_ports_config())
+            except (ValueError, OSError) as error:
+                self.send_json({"error": str(error)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+
         if parsed.path == "/api/fallback-groups":
             try:
                 self.send_json(fallback_editor_data(load_fallback_groups()))
@@ -4097,6 +4157,18 @@ class AppHandler(SimpleHTTPRequestHandler):
                 self.send_json({"error": str(error)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
                 return
             self.send_json(response)
+            return
+
+        if parsed.path == "/api/ports":
+            payload = self.read_json_body()
+            if payload is None:
+                return
+            try:
+                self.send_json({"ok": True, **save_ports_config(payload)})
+            except ValueError as error:
+                self.send_json({"error": str(error)}, status=HTTPStatus.BAD_REQUEST)
+            except OSError as error:
+                self.send_json({"error": str(error)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
             return
 
         if parsed.path == "/api/fallback-groups":
