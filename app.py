@@ -2381,10 +2381,11 @@ def collect_provider_subscription_policies(providers, global_user_agent=None):
     ]
     incoming_dns = {}
     incoming_hosts = {}
+    target_dns = {}
     dns_adapted = []
     hosts_adapted = []
     if not selected:
-        return incoming_dns, incoming_hosts, {
+        return incoming_dns, incoming_hosts, target_dns, {
             "dns_policy_count": 0,
             "dns_providers": dns_adapted,
             "hosts_policy_count": 0,
@@ -2426,9 +2427,16 @@ def collect_provider_subscription_policies(providers, global_user_agent=None):
                 if host_key in incoming_hosts and _host_value_as_set(incoming_hosts[host_key]) != _host_value_as_set(target):
                     raise ValueError(f"机场「{name}」Hosts 策略冲突：多个机场对同一节点域名「{host_key}」指定了不同映射。")
                 incoming_hosts[host_key] = target
+            # Keep the provider boundary here. All node domains in one subscription
+            # receive the same resolver list. Hosts-only aliases keep template DNS.
+            resolvers = next(iter(dns_policy.values()), [])
+            for domain in _extract_host_target_domains(hosts_policy):
+                if domain in target_dns and set(target_dns[domain]) != set(resolvers):
+                    raise ValueError(f"机场「{name}」Hosts 目标域名「{domain}」的 DNS 策略与其他机场冲突。")
+                target_dns[domain] = resolvers
             hosts_adapted.append({"name": name, "host_count": len(hosts_policy), **source_info})
 
-    return incoming_dns, incoming_hosts, {
+    return incoming_dns, incoming_hosts, target_dns, {
         "dns_policy_count": len(incoming_dns),
         "dns_providers": dns_adapted,
         "hosts_policy_count": len(incoming_hosts),
@@ -2552,7 +2560,7 @@ def _extract_direct_dns_resolvers(dns_config, direct_proxy_names=None):
     return []
 
 
-def merge_provider_hosts_policy(full_yaml, incoming_hosts):
+def merge_provider_hosts_policy(full_yaml, incoming_hosts, target_dns=None):
     """Merge extracted subscription node hosts into root-level Clash hosts and DNS rules."""
     if not incoming_hosts:
         return full_yaml
@@ -2613,29 +2621,36 @@ def merge_provider_hosts_policy(full_yaml, incoming_hosts):
                 dns["fake-ip-filter"] = fake_ip_filter
                 dns_modified = True
 
-        # 2) Pin domain-type host targets to direct resolvers in nameserver-policy
-        #    when fallback is enabled or nameserver itself routes through a proxy group
-        #    (e.g. Surfing's #DNS连接) so resolving them never triggers a proxy loop.
+        # 2) After hosts rewrites A to B, the regular resolver looks up B.
+        #    Only Hosts-only aliases need the template's proxy-loop safeguard.
+        target_dns = target_dns or {}
+        direct_resolvers = []
         if target_domains and (dns.get("fallback") or _nameserver_uses_proxy(dns, direct_proxy_names)):
             direct_resolvers = _extract_direct_dns_resolvers(dns, direct_proxy_names)
-            if direct_resolvers:
-                raw_ns_policy = dns.get("nameserver-policy")
-                if raw_ns_policy is None:
-                    ns_policy = {}
-                elif isinstance(raw_ns_policy, dict):
-                    ns_policy = dict(raw_ns_policy)
-                else:
-                    raise ValueError("模板中的 nameserver-policy 必须是映射。")
-                ns_policy_lower = {str(k).strip().lower() for k in ns_policy}
-                ns_policy_changed = False
-                for target_domain in target_domains:
-                    if target_domain.lower() not in ns_policy_lower:
-                        ns_policy[target_domain] = list(direct_resolvers)
-                        ns_policy_lower.add(target_domain.lower())
-                        ns_policy_changed = True
-                if ns_policy_changed:
-                    dns["nameserver-policy"] = ns_policy
-                    dns_modified = True
+        if target_domains and (direct_resolvers or any(target_dns.values())):
+            ns_policy = dns.get("nameserver-policy")
+            if ns_policy is None:
+                ns_policy = {}
+            if not isinstance(ns_policy, dict):
+                raise ValueError("模板中的 nameserver-policy 必须是映射。")
+            existing_targets = {str(k).strip().rstrip(".").lower(): v for k, v in ns_policy.items()}
+            for domain in target_domains:
+                dedicated = target_dns.get(domain)
+                resolvers = dedicated or direct_resolvers
+                if not resolvers:
+                    continue
+                if domain in existing_targets:
+                    current = existing_targets[domain]
+                    current = [current] if isinstance(current, str) else current
+                    if dedicated and (not isinstance(current, list) or
+                                      not all(isinstance(r, str) for r in current) or
+                                      set(current) != set(dedicated)):
+                        raise ValueError(f"Hosts 目标域名「{domain}」的 DNS 策略与模板冲突。")
+                    continue
+                ns_policy[domain] = list(resolvers)
+                dns_modified = True
+            if ns_policy:
+                dns["nameserver-policy"] = ns_policy
 
         # 3) Route host-mapped node domains to Mihomo's own dns.listen port so
         #    proxy-server-nameserver hits top-level hosts (Mihomo Issue #3478).
@@ -3334,7 +3349,7 @@ def get_shadowrocket_template_path():
     return get_surfing_template_path().with_name("shadowrocket_template.conf")
 
 
-def generate_surfing_config(proxy_providers_yaml, providers, dns_policy, hosts_policy=None):
+def generate_surfing_config(proxy_providers_yaml, providers, dns_policy, hosts_policy=None, target_dns=None):
     """Render the mobile template using the same subscriptions as OpenClash."""
     try:
         template = get_surfing_template_path().read_text(encoding="utf-8-sig")
@@ -3374,7 +3389,7 @@ def generate_surfing_config(proxy_providers_yaml, providers, dns_policy, hosts_p
     rendered = template[:start] + "\n".join(provider_lines) + "\n" + template[provider_node.end_mark.index:]
     rendered = rendered.replace("use: __PROVIDER_NODES__", f"use: {dump_yaml_value(list(subscriptions))}")
     rendered = merge_provider_dns_policy(rendered, dns_policy)
-    rendered = merge_provider_hosts_policy(rendered, hosts_policy)
+    rendered = merge_provider_hosts_policy(rendered, hosts_policy, target_dns)
     config = validate_generated_openclash_config(rendered)
     for group in config.get("proxy-groups") or []:
         use = group.get("use", [])
@@ -3471,11 +3486,11 @@ def generate_shadowrocket_config(dns_policy):
     return {"ok": True, "path": str(output_path.relative_to(BASE_DIR))}
 
 
-def generate_mobile_outputs(proxy_providers_yaml, providers, dns_policy, hosts_policy=None):
+def generate_mobile_outputs(proxy_providers_yaml, providers, dns_policy, hosts_policy=None, target_dns=None):
     outputs = {}
     errors = []
     for name, generate, args in (
-        ("surfing", generate_surfing_config, (proxy_providers_yaml, providers, dns_policy, hosts_policy)),
+        ("surfing", generate_surfing_config, (proxy_providers_yaml, providers, dns_policy, hosts_policy, target_dns)),
         ("shadowrocket", generate_shadowrocket_config, (dns_policy,)),
     ):
         try:
@@ -3500,11 +3515,12 @@ def generate_mobile_config():
         generate_proxy_providers_yaml(providers, global_ua) if has_surfing and providers else ""
     )
     if has_surfing:
-        dns_policy, hosts_policy, policy_info = collect_provider_subscription_policies(providers, global_ua)
+        dns_policy, hosts_policy, target_dns, policy_info = collect_provider_subscription_policies(providers, global_ua)
     else:
         dns_policy, policy_info = collect_provider_dns_policy(providers, global_ua)
         hosts_policy = {}
-    outputs, errors = generate_mobile_outputs(proxy_providers_yaml, providers, dns_policy, hosts_policy)
+        target_dns = {}
+    outputs, errors = generate_mobile_outputs(proxy_providers_yaml, providers, dns_policy, hosts_policy, target_dns)
     result = next((output for output in outputs.values() if output["ok"]), None)
     if result is None:
         if errors:
@@ -3795,6 +3811,7 @@ def generate_clashmihomo_config(
     converted_rules,
     dns_policy,
     hosts_policy=None,
+    target_dns=None,
     fallback_groups=None,
 ):
     """Render config/clash/clashmihomo_template.yaml into rule-set/clash/clashmihomo.yaml."""
@@ -3816,7 +3833,7 @@ def generate_clashmihomo_config(
         fallback_groups=fallback_groups,
     )
     rendered = merge_provider_dns_policy(rendered, dns_policy)
-    rendered = merge_provider_hosts_policy(rendered, hosts_policy)
+    rendered = merge_provider_hosts_policy(rendered, hosts_policy, target_dns)
     validate_generated_openclash_config(rendered)
 
     output_path = get_clashmihomo_output_path()
@@ -3889,9 +3906,9 @@ def generate_full_openclash_config(rules_list=None, converted_rules=None):
 
     # Step 4: Collect DNS & Clash hosts policies once and validate OpenClash output
     try:
-        dns_policy, hosts_policy, policy_info = collect_provider_subscription_policies(providers, global_ua)
+        dns_policy, hosts_policy, target_dns, policy_info = collect_provider_subscription_policies(providers, global_ua)
         full_yaml = merge_provider_dns_policy(full_yaml, dns_policy)
-        full_yaml = merge_provider_hosts_policy(full_yaml, hosts_policy)
+        full_yaml = merge_provider_hosts_policy(full_yaml, hosts_policy, target_dns)
         validate_generated_openclash_config(full_yaml)
     except ValueError as error:
         return generation_failure(error)
@@ -3912,11 +3929,12 @@ def generate_full_openclash_config(rules_list=None, converted_rules=None):
             converted_rules=converted_rules,
             dns_policy=dns_policy,
             hosts_policy=hosts_policy,
+            target_dns=target_dns,
             fallback_groups=fallback_groups,
         )
     except (OSError, ValueError) as error:
         clashmihomo_output = {"ok": False, "error": str(error)}
-    mobile_outputs, _ = generate_mobile_outputs(proxy_providers_yaml, providers, dns_policy, hosts_policy)
+    mobile_outputs, _ = generate_mobile_outputs(proxy_providers_yaml, providers, dns_policy, hosts_policy, target_dns)
 
     extra_outputs = dict(mobile_outputs)
     if clashmihomo_output is not None:

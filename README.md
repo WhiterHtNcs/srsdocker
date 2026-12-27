@@ -256,11 +256,24 @@ AI 国家组使用 `mapping/config/country_filter.json`，默认包含美国、�
 
 现有模板需在 `proxy-groups:` 下加入 `__PROVIDER_RESIDENTIAL_GROUPS__`（缩进两个空格），并在 AI 等入口的 `proxies:` 下加入 `__RESIDENTIAL_NODE__`（缩进六个空格）。本地 `mapping/config/template.yaml` 已在现有版本上补充这些位置；部署时也需同步这份模板。
 
-订阅页面的“DNS 下发”默认不勾选，独立于 AI、家宽和测速开关。无人勾选时不下载订阅、不新增 DNS 策略，生成内容保持原样。勾选后在生成完整 OpenClash 配置时下载对应订阅（20 秒超时、最大 10 MiB），按机场单独 UA、全局 UA、`clash.meta` 的顺序选择 User-Agent；UA 为数组时使用第一项。
+#### DNS 与 Hosts 下发
+
+每个机场独立设置，两个开关默认关闭。OpenClash、ClashMihomo 和 Surfing 共用以下逻辑。
+
+| DNS 下发 | Hosts 下发 | 节点解析方式 |
+|---|---|---|
+| 关 | 关 | 沿用模板，不为此机场下载配置 |
+| 开 | 关 | 节点域名使用该机场的 DNS |
+| 关 | 开 | 使用订阅的 Hosts 映射，目标域名沿用模板解析。模板带有 fallback 或代理 DNS 时优先使用模板里的直连 DNS |
+| 开 | 开 | 节点域名按 Hosts 映射，目标域名使用同一机场的专用 DNS。未命中映射的节点仍用该机场的 DNS |
+
+开启 Hosts 下发时，模板应启用 DNS 和 Hosts，并配置 `dns.listen`。生成器按模板的监听端口将映射源域名交给本机 DNS，目标域名的定向解析写入 `dns.nameserver-policy`。源域名和目标域名会加入 Fake-IP 排除列表，直接映射到 IP 的条目无需解析目标。不同机场对同一目标域名的解析要求不兼容，或专用 DNS 与模板已有同名策略冲突时，生成器会报错并保留原输出。小火箭仅使用 DNS 下发，为原始节点域名生成 `[Host]` 规则。
+
+单次生成时，每个勾选了下发选项的机场只下载一次订阅（20 秒超时、最大 10 MiB），按机场单独 UA、全局 UA、`clash.meta` 的顺序选择 User-Agent。UA 为数组时使用第一项。
 
 在线配置成功下载且能提取 DNS 后，原始 YAML 自动保存到 `mapping/config/providers/机场名.yaml`（例如 `providers/MESL.yaml`），目录自动创建。HTTP 403、网络错误、返回无效或不含 DNS 的在线配置时，尝试从该目录的同名本地文件提取 DNS；可手动放入从机场下载的完整配置。首次为该机场执行 DNS 下发时，原来位于 `mapping/config/机场名.yaml` 的缓存自动迁移到 `providers/`；目标已存在则优先使用目标文件，不覆盖或删除旧文件。无效在线响应不会覆盖已有有效文件。生成结果显示所用本地文件名，并在 `full_config.dns_providers` 中返回来源 `source`（`download`/`local`）及回退原因。机场名须适用于文件名，不能包含斜杠等特殊字符或与 `template.yaml` 冲突。
 
-订阅须返回包含 `dns` 和内联 `proxies` 的完整 Clash/Mihomo YAML。优先提取 `dns.proxy-server-nameserver`，为空时使用 `dns.nameserver`；只筛选节点 `server` 中的域名，跳过 IPv4/IPv6，去重后合并到生成配置的 `dns.proxy-server-nameserver-policy`。其他 DNS 字段和 `fake-ip-filter` 保留模板值，不修改模板文件、不复制机场的全局 DNS。若模板没有 `proxy-server-nameserver`，使用模板原有 `nameserver` 或 `default-nameserver` 补齐，使定向策略生效。
+启用 DNS 下发时，订阅须返回包含 `dns` 和内联 `proxies` 的完整 Clash/Mihomo YAML。优先提取 `dns.proxy-server-nameserver`，为空或只含本机回环地址时使用 `dns.nameserver`。只筛选节点 `server` 中的域名，跳过 IPv4/IPv6，去重后合并到生成配置的 `dns.proxy-server-nameserver-policy`。模板原有的全局 DNS 保持不变。若模板没有 `proxy-server-nameserver`，使用模板原有 `nameserver` 或 `default-nameserver` 补齐，使定向策略生效。
 
 在线配置不可用且本地文件不存在或无效、同一节点域名对应不同 DNS、与模板已有同域名策略冲突时，完整配置生成会报错并保留原输出。策略按域名匹配，无法区分共用同一服务器域名的不同机场。节点或 DNS 更新后需重新生成并加载完整配置；客户端仅更新代理订阅不会更新这部分策略。DNS 下发需要 PyYAML 依赖，尚未安装依赖的旧 Docker 镜像需重新构建；本次本地回退及关键词配置更新只需同步代码后重启。
 

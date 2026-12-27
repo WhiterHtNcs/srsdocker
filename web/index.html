@@ -531,7 +531,7 @@
       useForHosts.type = "checkbox";
       useForHosts.checked = provider.use_for_hosts === true;
       useForHosts.dataset.field = "use_for_hosts";
-      hostsField.title = "生成 Clash 和 Surfing 配置时从订阅提取节点 hosts 映射并联动 DNS 策略，成功后保存为 config/providers/机场名.yaml；在线不可用时读取该本地文件。";
+      hostsField.title = "Clash 和 Surfing 使用订阅中的节点 Hosts 映射。同步勾选 DNS 下发时，映射后的域名使用本机场的 DNS，否则沿用模板解析。下载失败时读取本地缓存。";
       hostsField.append(useForHosts, document.createTextNode("Hosts 下发"));
 
       const latencyField = document.createElement("label");

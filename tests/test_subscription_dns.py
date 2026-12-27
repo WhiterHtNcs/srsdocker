@@ -151,7 +151,7 @@ class SubscriptionDnsTests(unittest.TestCase):
                     if providers[0]["name"] == "Old":
                         fetching.set()
                         self.assertTrue(release.wait(5))
-                    return {}, {}, {}
+                    return {}, {}, {}, {}
 
                 def run_second():
                     started.set()
@@ -721,6 +721,95 @@ rules:
             "alias.example": ["udp://127.0.0.1:7874"],
             "normal.example": ["https://airport.example/dns-query"],
         })
+        self.assertEqual(generated["dns"]["nameserver-policy"], {
+            "real.example": ["https://airport.example/dns-query"],
+        })
+
+    def test_three_providers_keep_alias_resolvers_separate_across_outputs_and_cache(self):
+        mobile = app.get_surfing_template_path()
+        mobile.parent.mkdir()
+        app.get_shadowrocket_template_path().write_text(SHADOWROCKET_TEMPLATE, encoding="utf-8")
+        for path, template, port in (
+            (app.TEMPLATE_PATH, BASE_CONFIG, 7874),
+            (app.get_clashmihomo_template_path(), BASE_CONFIG, 1053),
+            (mobile, SURFING_TEMPLATE, 1053),
+        ):
+            settings = (f"  listen: 127.0.0.1:{port}\n  enhanced-mode: fake-ip\n"
+                        "  fallback: [https://fallback.example/query]\n"
+                        "  nameserver-policy: {local.example: 192.0.2.1}\n")
+            path.write_text(template.replace("dns:\n", "dns:\n" + settings), encoding="utf-8")
+        self.providers = []
+        responses = {}
+        for name in ("mesl", "creamdata", "ytoo"):
+            self.providers.append({"name": name, "url": f"https://{name}.example/sub",
+                                   "use_for_dns": name != "ytoo", "use_for_hosts": True})
+            responses[name] = yaml.safe_dump({
+                "dns": {"proxy-server-nameserver": ["udp://127.0.0.1:7874"],
+                        "nameserver": [f"https://{name}.example/query"]},
+                "proxies": [{"server": f"{name}.example"}],
+                "hosts": {f"{name}.example": f"real-{name}.example"},
+            })
+        self.save_providers()
+        with patch.object(app, "download_provider_subscription",
+                          side_effect=lambda p, ua: responses[p["name"]]) as download:
+            result = app.generate_full_openclash_config()
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(download.call_count, 3)
+        with patch.object(app, "download_provider_subscription", side_effect=ValueError("offline")):
+            result = app.generate_mobile_config()
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(all(p["source"] == "local" for p in result["hosts_providers"]))
+        mobile_dir = app.OPENCLASH_DIR.parent / "mobile"
+        for path, port, direct in (
+            (app.OPENCLASH_DIR / app.OPENCLASH_ALL_FILENAME, 7874, "original"),
+            (app.get_clashmihomo_output_path(), 1053, "original"),
+            (mobile_dir / "config.yaml", 1053, "mobile"),
+        ):
+            dns = yaml.safe_load(path.read_bytes())["dns"]
+            self.assertEqual(dns["proxy-server-nameserver-policy"], {
+                f"{name}.example": [f"udp://127.0.0.1:{port}"] for name in responses
+            })
+            self.assertEqual(dns["nameserver-policy"], {
+                "local.example": "192.0.2.1",
+                "real-mesl.example": ["https://mesl.example/query"],
+                "real-creamdata.example": ["https://creamdata.example/query"],
+                "real-ytoo.example": [f"https://{direct}.example/dns-query"],
+            })
+            self.assertEqual(dns["proxy-server-nameserver"], [f"https://{direct}.example/dns-query"])
+        shadow = (mobile_dir / "shadowrocket.conf").read_text(encoding="utf-8")
+        self.assertIn("mesl.example = server:https://mesl.example/query", shadow)
+        self.assertIn("creamdata.example = server:https://creamdata.example/query", shadow)
+        self.assertNotIn("real-", shadow)
+        self.assertNotIn("ytoo.example", shadow)
+
+    def test_conflicting_alias_resolvers_do_not_replace_outputs(self):
+        self.providers = [
+            {"name": name, "url": f"https://{name}.example/sub", "use_for_dns": True, "use_for_hosts": True}
+            for name in ("first", "second")
+        ]
+        output = app.OPENCLASH_DIR / app.OPENCLASH_ALL_FILENAME
+        output.write_bytes(b"previous")
+
+        def download(provider, ua):
+            name = provider["name"]
+            return yaml.safe_dump({
+                "dns": {"nameserver": [f"https://{name}.example/query"]},
+                "proxies": [{"server": f"{name}.example"}],
+                "hosts": {f"{name}.example": "Shared.Example."},
+            })
+
+        with patch.object(app, "download_provider_subscription", side_effect=download):
+            for second_dns in (True, False):
+                self.providers[1]["use_for_dns"] = second_dns
+                self.save_providers()
+                self.assertIn("冲突", app.generate_full_openclash_config()["error"])
+            self.providers.pop()
+            self.save_providers()
+            app.TEMPLATE_PATH.write_text(BASE_CONFIG.replace(
+                "  enable: true", "  enable: true\n  nameserver-policy: {shared.example: 192.0.2.1}"
+            ), encoding="utf-8")
+            self.assertIn("冲突", app.generate_full_openclash_config()["error"])
+        self.assertEqual(output.read_bytes(), b"previous")
 
     def test_provider_with_both_dns_and_hosts_downloads_once_and_conflicts_fail(self):
         combined_sub = yaml.safe_dump({
