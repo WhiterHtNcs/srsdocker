@@ -327,6 +327,50 @@ class SubscriptionDnsTests(unittest.TestCase):
         })
         self.assertEqual(rendered["rules"], ["DOMAIN-SUFFIX,example.com,DIRECT", "MATCH,DIRECT"])
 
+    def test_mode_suffixes_share_subscriptions_and_keep_client_port_rules(self):
+        self.providers[0]["use_for_dns"] = True
+        self.save_providers()
+        app.save_ports_config({"direct_ports": [1234], "source_ports": [5678]})
+        expected = {}
+        for client in ("openclash", "clashmihomo"):
+            for mode in ("fake-ip", "redir-host"):
+                path = app.TEMPLATE_PATH.with_name(f"{client}_template_{mode}.yaml")
+                path.write_text(BASE_CONFIG.replace("dns:\n", f"dns:\n  enhanced-mode: {mode}\n"),
+                                encoding="utf-8")
+                expected[f"{client}_{mode}"] = (mode, client)
+        # A previous deployment's unsuffixed template must not produce a fifth file.
+        with patch.object(app, "download_provider_subscription", return_value=subscription(["a.example"])) as dl:
+            result = app.generate_all_openclash_rules()
+        self.assertTrue(result["ok"], result)
+        dl.assert_called_once()
+        full = result["full_config"]
+        self.assertEqual(result["combined_output"]["path"], full["path"])
+        self.assertEqual(Path(full["path"]).name, "openclash_fake-ip.yaml")
+        self.assertEqual(Path(full["clashmihomo"]["path"]).name, "clashmihomo_fake-ip.yaml")
+        self.assertEqual(set(full["clash_outputs"]), set(expected))
+        self.assertEqual({f.stem for f in app.OPENCLASH_DIR.glob("*.yaml")}, set(expected))
+        for key, (mode, client) in expected.items():
+            output = app.BASE_DIR / full["clash_outputs"][key]["path"]
+            self.assertEqual(output.name, key + ".yaml")
+            config = yaml.safe_load(output.read_bytes())
+            self.assertEqual(config["dns"]["enhanced-mode"], mode)
+            self.assertIn("a.example", config["dns"]["proxy-server-nameserver-policy"])
+            self.assertIn("DST-PORT,1234,DIRECT", config["rules"])
+            self.assertEqual("SRC-PORT,5678,DIRECT" in config["rules"], client == "openclash")
+
+    def test_mislabeled_template_keeps_previous_variant_and_reports_partial(self):
+        template = BASE_CONFIG.replace("dns:\n", "dns:\n  enhanced-mode: fake-ip\n")
+        for mode in ("fake-ip", "redir-host"):
+            app.TEMPLATE_PATH.with_name(f"openclash_template_{mode}.yaml").write_text(template, encoding="utf-8")
+        previous = app.OPENCLASH_DIR / "openclash_redir-host.yaml"
+        previous.write_bytes(b"last good file")
+        result = app.generate_all_openclash_rules()
+        self.assertEqual(result["status"], "partial")
+        variants = result["full_config"]["clash_outputs"]
+        self.assertTrue(variants["openclash_fake-ip"]["ok"])
+        self.assertIn("enhanced-mode", variants["openclash_redir-host"]["error"])
+        self.assertEqual(previous.read_bytes(), b"last good file")
+
     def test_invalid_clashmihomo_template_keeps_previous_output_and_succeeds_openclash(self):
         app.get_clashmihomo_template_path().write_text("proxy-groups: [\n# ===== Generator-Only Sections =====\nrule_mapping:\n  Direct: DIRECT\n", encoding="utf-8")
         output = app.get_clashmihomo_output_path()

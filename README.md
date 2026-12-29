@@ -9,7 +9,7 @@
 - **SRS 生成**：调用 `sing-box rule-set compile` 生成 `.srs`
 - **OpenClash / ClashMihomo 完整配置生成**：
   - 从 `mapping/config/subscribe.json` 读取多机场订阅，生成 `proxy-providers`
-  - 从 `mapping/config/clash/openclash_template.yaml`（兼容旧路径 `mapping/config/template.yaml`）和可选的 `mapping/config/clash/clashmihomo_template.yaml` 读取策略组结构，自动填充提供商列表
+  - 从 `mapping/config/clash/` 读取 OpenClash、ClashMihomo 模板，一次生成 Fake-IP 和 Redir-Host 两种模式的配置
   - 可按机场启用 DNS 下发，从完整订阅配置提取 DNS，仅适配对应节点服务器域名
   - 从 `mapping/rules/*.txt` 读取规则，内联到 `rules:` 节（无需外部文件引用）
   - IP 规则自动合并（`Direct.txt` + `DirectIP.txt` → `Direct`）
@@ -34,15 +34,14 @@
 |   |-- bin/               # sing-box 二进制文件
 |   |-- config/            # 订阅、模板、country_filter.json、residential_filter.json 等运行时配置
 |   |   |-- ports.json     # Clash 直连目标端口和 OpenClash 直连源端口
-|   |   |-- clash/         # OpenClash / ClashMihomo 模板（openclash_template.yaml、clashmihomo_template.yaml）
+|   |   |-- clash/         # 同目录存放以 _fake-ip.yaml 或 _redir-host.yaml 结尾的模板
 |   |   |-- mobile/        # 手机端模板（surfing_template.yaml、shadowrocket_template.conf）
 |   |   `-- providers/     # 下载的机场完整订阅配置，命名为 机场名.yaml
 |   |-- rules/             # 用户规则 txt
 |   |-- rules-dat/         # 下载的 geosite / geoip JSON
 |   `-- rule-set/
 |       |-- srs/           # 生成的 SRS 文件
-|       |-- clash/openclash.yaml     # OpenClash 完整配置
-|       |-- clash/clashmihomo.yaml   # ClashMihomo 完整配置（提供 clashmihomo 模板时生成）
+|       |-- clash/         # OpenClash 和 ClashMihomo 的完整配置，按 DNS 模式区分文件名
 |       `-- mobile/config.yaml       # Surfing 完整配置（提供手机模板时生成）
 |-- web/
 |   |-- index.html         # 前端页面及交互
@@ -175,7 +174,7 @@ python app.py
 - 规则集松开后自动保存顺序，编辑框中的草稿保持不变。
 - 机场订阅排序后点击「保存订阅」。
 - 故障转移组和组内候选分别排序。候选只在当前组内移动，完成后点击「保存配置」并重新生成 Clash。
-- 故障转移有未保存的修改时，三个「生成 Clash」按钮都会暂停使用。保存或重新加载故障转移配置后即可恢复，期间仍可生成 Mobile。
+- 故障转移有未保存的修改时，所有「生成 Clash」按钮都会暂停使用。保存或重新加载故障转移配置后即可恢复，期间仍可生成 Mobile。
 
 ### Clash 故障转移
 
@@ -215,9 +214,20 @@ python app.py
 - 旧配置中 `openclash_match_source` 为 `true` 时，首次加载将目标端口也填入源端口栏，否则源端口为空。保存后分别存储两栏，移除旧开关。已有的 `source_ports` 列表优先，包括空数组。
 - 端口规则使用模板的 `rule_mapping.Direct`，默认指向 `DIRECT`。模板中的自定义规则仍然优先匹配（`MATCH` 除外）。若原先在 `custom_rules` 手写了 PT 端口，改用页面管理时应移除对应的手写规则，避免改端口后旧规则继续生效。
 
-### `mapping/config/clash/openclash_template.yaml` 与 `clashmihomo_template.yaml`
+### Clash 配置模板
 
-OpenClash 与 ClashMihomo 配置模板，**私人配置，不提交 Git**（兼容读取旧路径 `mapping/config/template.yaml`）。当 `mapping/config/clash/clashmihomo_template.yaml` 存在时，生成 Clash 配置会复用同一份订阅、规则快照和 DNS 下发策略，同步生成 `mapping/rule-set/clash/clashmihomo.yaml`。模板包含：
+将模板直接放在 `mapping/config/clash/` 下，无需按模式建子目录。模板属于私人配置，不提交 Git。点击一次「生成 Clash」，即可用同一份订阅、规则和 DNS/Hosts 下发数据生成下表中已有模板对应的文件。
+
+| 模板文件 | `dns.enhanced-mode` | 输出文件（位于 `mapping/rule-set/clash/`） |
+|---|---|---|
+| `openclash_template_fake-ip.yaml` | `fake-ip` | `openclash_fake-ip.yaml` |
+| `openclash_template_redir-host.yaml` | `redir-host` | `openclash_redir-host.yaml` |
+| `clashmihomo_template_fake-ip.yaml` | `fake-ip` | `clashmihomo_fake-ip.yaml` |
+| `clashmihomo_template_redir-host.yaml` | `redir-host` | `clashmihomo_redir-host.yaml` |
+
+每个客户端优先使用带后缀的模板。该客户端没有任何带后缀的模板时，仍兼容原来的 `openclash_template.yaml` 或 `clashmihomo_template.yaml` 及无后缀输出。OpenClash 也兼容旧路径 `mapping/config/template.yaml`。迁移后请同步更新订阅地址和下载脚本，旧文件名不会继续更新。
+
+模板后缀与实际 DNS 模式不一致时，保留该版本的旧文件，其他版本独立生成。故障转移编辑器仅列出全部启用模板共有的候选。生成接口在 `full_config.clash_outputs` 中按输出文件名（不含扩展名）返回各版本的路径或错误。
 - 基础设置（端口、DNS、Sniffer 等）
 - 策略组结构（proxy-groups）
 - 规则映射（rule_mapping）
@@ -329,11 +339,11 @@ generate_all_openclash_rules()
   ├── 一次读取规则文件，保存本次生成的内容快照
   ├── 规则合并：X.txt + XIP.txt → X，每个合并后的规则集转换一次
   └── 调用 generate_full_openclash_config()，传入快照及转换结果
-        ├── 读取 clash/openclash_template.yaml → base settings + proxy-groups + rule_mapping
+        ├── 读取 clash/ 下各客户端的模板 → base settings + proxy-groups + rule_mapping
         ├── 读取 subscribe.json → proxy-providers
         ├── 替换占位符（__PROVIDER_NODES__ 等）
         ├── 复用转换结果，按 rule_mapping 追加策略组并生成内联 rules
-        └── 写入 mapping/rule-set/clash/openclash.yaml（以及可选的 clash/clashmihomo.yaml）
+        └── 按客户端和 DNS 模式分别写入 mapping/rule-set/clash/
 ```
 
 规则校验和完整配置输出使用同一份规则内容。快照读取后对规则文件的修改、增删在下一次生成生效；配套 IP 规则、`no-resolve`、模板映射及自定义规则的原有顺序保持一致。
@@ -344,7 +354,7 @@ generate_all_openclash_rules()
 
 ### 输出说明
 
-生成的 `openclash.yaml` 是一个**自包含的完整配置**：
+每份输出都是**自包含的完整配置**：
 - 所有规则内联在 `rules:` 节，无需外部文件
 - 多机场订阅节点自动聚合
 - 每条规则类别有独立 select 组，可手动选节点
@@ -370,7 +380,7 @@ generate_all_openclash_rules()
 
 ### 上传完整配置
 
-将生成的 `mapping/rule-set/clash/openclash.yaml` 上传到 OpenClash → 配置文件管理 → 导入。所有设置（订阅、策略组、规则）内联在单个文件中。
+在 OpenClash → 配置文件管理中导入 `openclash_fake-ip.yaml` 或 `openclash_redir-host.yaml`，并将插件的运行模式设为对应模式。
 
 ## 维护说明
 

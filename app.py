@@ -13,6 +13,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+from typing import NamedTuple
 import re
 import shlex
 import subprocess
@@ -43,6 +44,7 @@ OPENCLASH_ALL_FILENAME = "openclash.yaml"
 CLASHMIHOMO_ALL_FILENAME = "clashmihomo.yaml"
 TEMPLATE_PATH = MAPPING_DIR / "config" / "clash" / "openclash_template.yaml"
 CLASHMIHOMO_TEMPLATE_FILENAME = "clashmihomo_template.yaml"
+CLASH_DNS_MODES = ("fake-ip", "redir-host")
 SUBSCRIBE_PATH = MAPPING_DIR / "config" / "subscribe.json"
 PORTS_PATH = MAPPING_DIR / "config" / "ports.json"
 RESIDENTIAL_FILTER_PATH = MAPPING_DIR / "config" / "residential_filter.json"
@@ -1880,7 +1882,7 @@ def generate_all_openclash_rules():
         output_path = OPENCLASH_DIR / OPENCLASH_ALL_FILENAME
         # Do not replace an existing full config with rule-only YAML before DNS
         # downloads/validation succeed. Retain the legacy output without a template.
-        if get_openclash_template_path().exists():
+        if installed_clash_variants():
             try:
                 full_config_result = generate_full_openclash_config(rules_list=rules, converted_rules=converted_rules)
             except Exception as error:
@@ -1891,7 +1893,7 @@ def generate_all_openclash_rules():
             status = "success"
         if status != "failed":
             combined_output = {
-                "path": str(output_path.relative_to(BASE_DIR)),
+                "path": full_config_result["path"] if full_config_result else str(output_path.relative_to(BASE_DIR)),
                 "payload_count": len(combined_payload),
                 "skipped": skipped,
             }
@@ -3053,21 +3055,45 @@ def generate_residential_reference_yaml(providers):
     return "\n".join([f"- {dump_yaml_value(names[0])}", *[f"      - {dump_yaml_value(name)}" for name in names[1:]]])
 
 
+class ClashVariant(NamedTuple):
+    client: str
+    mode: str
+    template: Path
+    output: Path
+
+
+def clash_variants(client):
+    """Prefer mode-specific files per client, preserving legacy installations."""
+    variants = []
+    for mode in CLASH_DNS_MODES:
+        path = TEMPLATE_PATH.with_name(f"{client}_template_{mode}.yaml")
+        if path.is_file():
+            variants.append(ClashVariant(client, mode, path, OPENCLASH_DIR / f"{client}_{mode}.yaml"))
+    if variants:
+        return variants
+    if client == "openclash":
+        legacy = CONFIG_PATH.parent / "template.yaml"
+        path = legacy if not TEMPLATE_PATH.exists() and legacy.is_file() else TEMPLATE_PATH
+        return [ClashVariant(client, "", path, OPENCLASH_DIR / OPENCLASH_ALL_FILENAME)]
+    return [ClashVariant(client, "", TEMPLATE_PATH.with_name(CLASHMIHOMO_TEMPLATE_FILENAME),
+                         OPENCLASH_DIR / CLASHMIHOMO_ALL_FILENAME)]
+
+
+def installed_clash_variants():
+    return [v for client in ("openclash", "clashmihomo") for v in clash_variants(client)
+            if v.template.is_file()]
+
+
 def get_openclash_template_path():
-    if TEMPLATE_PATH.exists():
-        return TEMPLATE_PATH
-    legacy = CONFIG_PATH.parent / "template.yaml"
-    if legacy != TEMPLATE_PATH and legacy.exists():
-        return legacy
-    return TEMPLATE_PATH
+    return clash_variants("openclash")[0].template
 
 
 def get_clashmihomo_template_path():
-    return TEMPLATE_PATH.with_name(CLASHMIHOMO_TEMPLATE_FILENAME)
+    return clash_variants("clashmihomo")[0].template
 
 
 def get_clashmihomo_output_path():
-    return OPENCLASH_DIR / CLASHMIHOMO_ALL_FILENAME
+    return clash_variants("clashmihomo")[0].output
 
 
 def read_template(template_path=None):
@@ -3693,10 +3719,8 @@ def fallback_editor_data(groups, *, validate=False):
     effective, _ = get_merged_rule_names([{"name": Path(f).stem} for f in existing_rule_filenames()])
     provider_yaml = generate_proxy_providers_yaml(providers, ua)
     names = targets = None
-    for path in (get_openclash_template_path(), get_clashmihomo_template_path()):
-        if not path.is_file():
-            continue
-        preamble, _ = expand_clash_preamble(read_template(path), effective, providers, url_test,
+    for variant in installed_clash_variants():
+        preamble, _ = expand_clash_preamble(read_template(variant.template), effective, providers, url_test,
                                              country_filters, provider_yaml)
         if not providers:
             preamble = preamble.replace("__PROVIDER_NODES__", "").replace("__PROVIDER_GROUPS__", "")
@@ -3851,48 +3875,19 @@ def expand_clash_template(
     return preamble + "\n\n" + rules_yaml.rstrip() + "\n", rule_mapping
 
 
-def generate_clashmihomo_config(
-    *,
-    effective_names,
-    providers,
-    url_test_config,
-    country_filters,
-    proxy_providers_yaml,
-    direct_ports,
-    rule_snapshot,
-    converted_rules,
-    dns_policy,
-    hosts_policy=None,
-    target_dns=None,
-    fallback_groups=None,
-):
-    """Render config/clash/clashmihomo_template.yaml into rule-set/clash/clashmihomo.yaml."""
-    template_path = get_clashmihomo_template_path()
-    if not template_path.is_file():
-        return None
-
-    template = read_template(template_path)
-    rendered, rule_mapping = expand_clash_template(
-        template,
-        effective_names=effective_names,
-        providers=providers,
-        url_test_config=url_test_config,
-        country_filters=country_filters,
-        proxy_providers_yaml=proxy_providers_yaml,
-        direct_ports=direct_ports,
-        rule_snapshot=rule_snapshot,
-        converted_rules=converted_rules,
-        fallback_groups=fallback_groups,
-    )
+def write_clash_variant(variant, rendered, rule_mapping, providers, dns_policy, hosts_policy, target_dns):
+    """Validate the rendered DNS mode before replacing this variant's last good file."""
     rendered = merge_provider_dns_policy(rendered, dns_policy)
     rendered = merge_provider_hosts_policy(rendered, hosts_policy, target_dns)
-    validate_generated_openclash_config(rendered)
-
-    output_path = get_clashmihomo_output_path()
-    write_text_file_atomic(output_path, rendered)
+    config = validate_generated_openclash_config(rendered)
+    if variant.mode:
+        dns = config.get("dns")
+        if not isinstance(dns, dict) or dns.get("enhanced-mode") != variant.mode:
+            raise ValueError(f"{variant.template.name} 的 dns.enhanced-mode 必须为 {variant.mode}。")
+    write_text_file_atomic(variant.output, rendered)
     return {
         "ok": True,
-        "path": str(output_path.relative_to(BASE_DIR)),
+        "path": str(variant.output.relative_to(BASE_DIR)),
         "mapping_count": len(rule_mapping),
         "provider_count": len(providers),
     }
@@ -3900,108 +3895,84 @@ def generate_clashmihomo_config(
 
 @serialized_config_generation
 def generate_full_openclash_config(rules_list=None, converted_rules=None):
-    """Generate full OpenClash configuration YAML (and optional ClashMihomo/mobile outputs).
+    """Render every installed desktop template from one rule and subscription snapshot."""
+    variants = installed_clash_variants()
+    if not variants:
+        return generation_failure("找不到 Clash 模板，请检查 config/clash 目录。")
 
-    Combines:
-      1. config/clash/openclash_template.yaml preamble (base settings, proxy-groups)
-      2. proxy-providers from subscribe.json
-      3. rules from rules/*.txt + rule_mapping + custom_rules
-
-    A partial result retains the successfully written OpenClash path.
-    """
-    # Step 1: Load template
-    template = read_template()
-    if template is None:
-        return generation_failure("Template not found: config/clash/openclash_template.yaml")
-
-    # Filter rule_mapping: remove IP rules that will be merged into their base
     if rules_list is None:
         rules_list = list_rules()
     rule_snapshot = {rule["name"]: rule["content"] for rule in rules_list}
     effective_names, _ = get_merged_rule_names(rules_list)
 
-    # Step 2: Load subscriptions and shared url-test settings
     try:
         providers, global_ua = load_subscribe_config()
-    except ValueError as error:
+        fallback_groups = load_fallback_groups()
+        country_filters = get_country_node_filters() if get_ai_providers(providers) else []
+        ports = load_ports_config()
+    except (ValueError, OSError) as error:
         return generation_failure(error)
     try:
         url_test_config = validate_url_test_config(load_stored_config().get("url_test", {}))
     except ValueError as error:
         return generation_failure(f"Invalid URL-test configuration: {error}")
 
-    ai_providers = get_ai_providers(providers)
-    try:
-        fallback_groups = load_fallback_groups()
-        country_filters = get_country_node_filters() if ai_providers else []
-    except (ValueError, OSError) as error:
-        return generation_failure(error)
-
-    # Step 3: Render OpenClash template
     proxy_providers_yaml = generate_proxy_providers_yaml(providers, global_ua) if providers else ""
-    try:
-        ports = load_ports_config()
-        full_yaml, rule_mapping = expand_clash_template(
-            template,
-            effective_names=effective_names,
-            providers=providers,
-            url_test_config=url_test_config,
-            country_filters=country_filters,
-            proxy_providers_yaml=proxy_providers_yaml,
-            direct_ports=ports["direct_ports"],
-            source_ports=ports["source_ports"],
-            rule_snapshot=rule_snapshot,
-            converted_rules=converted_rules,
-            fallback_groups=fallback_groups,
-        )
-    except (ValueError, OSError) as error:
-        return generation_failure(error)
+    clash_outputs = {}
+    policies = None
+    for variant in variants:
+        key = variant.output.stem
+        try:
+            template = read_template(variant.template)
+            if template is None:
+                raise ValueError(f"找不到模板 {variant.template.name}。")
+            rendered, mapping = expand_clash_template(
+                template,
+                effective_names=effective_names,
+                providers=providers,
+                url_test_config=url_test_config,
+                country_filters=country_filters,
+                proxy_providers_yaml=proxy_providers_yaml,
+                direct_ports=ports["direct_ports"],
+                source_ports=ports["source_ports"] if variant.client == "openclash" else None,
+                rule_snapshot=rule_snapshot,
+                converted_rules=converted_rules,
+                fallback_groups=fallback_groups,
+            )
+        except (ValueError, OSError) as error:
+            clash_outputs[key] = generation_failure(error)
+            continue
 
-    # Step 4: Collect DNS & Clash hosts policies once and validate OpenClash output
-    try:
-        dns_policy, hosts_policy, target_dns, policy_info = collect_provider_subscription_policies(providers, global_ua)
-        full_yaml = merge_provider_dns_policy(full_yaml, dns_policy)
-        full_yaml = merge_provider_hosts_policy(full_yaml, hosts_policy, target_dns)
-        validate_generated_openclash_config(full_yaml)
-    except ValueError as error:
-        return generation_failure(error)
+        if policies is None:
+            try:
+                policies = collect_provider_subscription_policies(providers, global_ua)
+            except (ValueError, OSError) as error:
+                return generation_failure(error)
+            dns_policy, hosts_policy, target_dns, policy_info = policies
+        try:
+            clash_outputs[key] = write_clash_variant(
+                variant, rendered, mapping, providers, dns_policy, hosts_policy, target_dns
+            )
+        except (ValueError, OSError) as error:
+            clash_outputs[key] = generation_failure(error)
 
-    # Step 5: Write OpenClash, optional ClashMihomo, and optional mobile outputs
-    output_path = OPENCLASH_DIR / OPENCLASH_ALL_FILENAME
-    write_text_file_atomic(output_path, full_yaml)
-    clashmihomo_output = None
-    try:
-        clashmihomo_output = generate_clashmihomo_config(
-            effective_names=effective_names,
-            providers=providers,
-            url_test_config=url_test_config,
-            country_filters=country_filters,
-            proxy_providers_yaml=proxy_providers_yaml,
-            direct_ports=ports["direct_ports"],
-            rule_snapshot=rule_snapshot,
-            converted_rules=converted_rules,
-            dns_policy=dns_policy,
-            hosts_policy=hosts_policy,
-            target_dns=target_dns,
-            fallback_groups=fallback_groups,
-        )
-    except (OSError, ValueError) as error:
-        clashmihomo_output = {"ok": False, "error": str(error)}
+    primary = next((output for output in clash_outputs.values() if output["ok"]), None)
+    if primary is None:
+        first = next(iter(clash_outputs.values()))
+        return {**first, "clash_outputs": clash_outputs}
+
     mobile_outputs, _ = generate_mobile_outputs(proxy_providers_yaml, providers, dns_policy, hosts_policy, target_dns)
-
-    extra_outputs = dict(mobile_outputs)
-    if clashmihomo_output is not None:
-        extra_outputs["clashmihomo"] = clashmihomo_output
-
-    complete = all(output["ok"] for output in extra_outputs.values())
+    complete = all(output["ok"] for output in (*clash_outputs.values(), *mobile_outputs.values()))
+    # Retain the original single-output fields for existing API consumers.
+    mihomo = next((clash_outputs[v.output.stem] for v in variants if v.client == "clashmihomo"), None)
     return {
+        **primary,
         "ok": complete,
         "status": "success" if complete else "partial",
-        "path": str(output_path.relative_to(BASE_DIR)),
-        "mapping_count": len(rule_mapping),
-        "provider_count": len(providers),
         "proxy_providers": [p.get("name", "Unknown") for p in providers],
-        **extra_outputs,
+        "clash_outputs": clash_outputs,
+        **({"clashmihomo": mihomo} if mihomo is not None else {}),
+        **mobile_outputs,
         **policy_info,
     }
 

@@ -1169,7 +1169,10 @@
           `Clash 生成${generationSummary(result)}`,
           `规则集转换成功 ${result.success_count} 个，失败 ${result.failure_count} 个${summaryDetails}`
         ];
-        if (result.full_config?.path) {
+        const variants = result.full_config?.clash_outputs;
+        if (variants) {
+          lines.push(...extraConfigMessages(result.full_config, Object.entries(variants)));
+        } else if (result.full_config?.path) {
           lines.push(`OpenClash 配置已生成：${result.full_config.path}`);
         } else {
           if (result.combined_output?.path) {
@@ -1183,7 +1186,7 @@
           }
         }
         lines.push(...extraConfigMessages(result.full_config, [
-          ["ClashMihomo", result.full_config?.clashmihomo],
+          ["ClashMihomo", !variants && result.full_config?.clashmihomo],
           ["Surfing", result.full_config?.surfing],
           ["小火箭", result.full_config?.shadowrocket]
         ]));

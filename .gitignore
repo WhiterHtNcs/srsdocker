@@ -4,6 +4,8 @@ subscribe.json
 template.yaml
 openclash_template.yaml
 clashmihomo_template.yaml
+openclash_template_*.yaml
+clashmihomo_template_*.yaml
 ports.json
 order.json
 

@@ -83,6 +83,25 @@ class FallbackTests(unittest.TestCase):
         self.assertIn("失效", self.save([{**self.groups[0], "proxies": ["A·日本", "B"]}], 400)["error"])
         self.assertFalse(app.fallback_groups_path().exists())
 
+    def test_mode_specific_groups_must_exist_in_every_active_template(self):
+        for client in ("openclash", "clashmihomo"):
+            for mode in ("fake-ip", "redir-host"):
+                path = app.TEMPLATE_PATH.with_name(f"{client}_template_{mode}.yaml")
+                content = TEMPLATE
+                if client == "clashmihomo" and mode == "redir-host":
+                    content = content.replace("name: Game", "name: Other")
+                path.write_text(f"dns: {{enhanced-mode: {mode}}}\n" + content, encoding="utf-8")
+        data = app.fallback_editor_data([])
+        self.assertNotIn("Game", data["targets"])
+        self.assertNotIn("Other", data["policies"])
+        self.save(self.groups)
+        result = app.generate_full_openclash_config()
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(result["clash_outputs"]), 4)
+        for output in result["clash_outputs"].values():
+            config = yaml.safe_load((app.BASE_DIR / output["path"]).read_bytes())
+            self.assertEqual([g["name"] for g in config["proxy-groups"][-2:]], ["流量备用", "AI备用"])
+
     def test_generation_and_removal_preserve_rules_and_existing_choices(self):
         self.assertTrue(app.generate_full_openclash_config()["ok"])
         files = [app.OPENCLASH_DIR / app.OPENCLASH_ALL_FILENAME, app.get_clashmihomo_output_path()]
