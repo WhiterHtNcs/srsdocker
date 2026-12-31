@@ -547,5 +547,42 @@ custom_rules:
         self.assertIn("disabled", cron_file.read_text(encoding="utf-8"))
 
 
+    def test_country_specific_provider_nodes_placeholder(self):
+        country_filter = app.CONFIG_PATH.parent / "country_filter.json"
+        country_filter.write_text(json.dumps({"countries": [
+            {"name": "美国", "enabled": True, "filter": "(?i)US"},
+            {"name": "台湾", "enabled": True, "filter": "(?i)TW"},
+        ]}, ensure_ascii=False), encoding="utf-8")
+        app.SUBSCRIBE_PATH.write_text(json.dumps({"providers": [
+            {"name": "MESL", "url": "https://example.test/a", "use_for_ai": True},
+            {"name": "YToo", "url": "https://example.test/b", "use_for_ai": True},
+            {"name": "Minor", "url": "https://example.test/c", "use_for_ai": False},
+        ]}, ensure_ascii=False), encoding="utf-8")
+        preamble = (
+            "__PROXY_PROVIDERS__\n"
+            "proxy-groups:\n"
+            "  - name: TWSensitive\n"
+            "    type: select\n"
+            "    proxies:\n"
+            "      - DIRECT\n"
+            "      __PROVIDER_COUNTRY_NODES:台湾__\n"
+            "      __PROVIDER_COUNTRY_NODES:不存在__\n"
+            "      __PROVIDER_NODES__\n"
+            "  __PROVIDER_GROUPS__\n"
+            "  __PROVIDER_COUNTRY_GROUPS__\n"
+        )
+        self.write_template("rule_mapping: {Direct: DIRECT}\ncustom_rules: ['MATCH,DIRECT']\n", preamble)
+        with patch.object(app, "COUNTRY_FILTER_PATH", country_filter):
+            result = app.generate_all_openclash_rules()
+        self.assertTrue(result["ok"], result)
+        generated = yaml.safe_load((app.OPENCLASH_DIR / app.OPENCLASH_ALL_FILENAME).read_text(encoding="utf-8"))
+        tw_group = next(group for group in generated["proxy-groups"] if group["name"] == "TWSensitive")
+        self.assertEqual(tw_group["proxies"], [
+            "DIRECT", "MESL·台湾", "YToo·台湾", "MESL", "YToo", "Minor",
+        ])
+        with self.assertRaisesRegex(ValueError, "__PROVIDER_COUNTRY_NODES:台湾__"):
+            app.validate_generated_openclash_config("proxy-groups:\n  - name: TW\n    proxies:\n      __PROVIDER_COUNTRY_NODES:台湾__\n")
+
+
 if __name__ == "__main__":
     unittest.main()

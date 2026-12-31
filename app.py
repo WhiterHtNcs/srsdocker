@@ -3018,8 +3018,12 @@ def generate_provider_country_groups_yaml(providers, url_test_config, country_fi
     return "\n".join(lines)
 
 
-def generate_provider_country_references_yaml(providers, country_filters=None):
-    """Generate proxy-group references for every airport/country pair."""
+def generate_provider_country_references_yaml(providers, country_filters=None, country_name=None):
+    """Generate proxy-group references for every airport/country pair, optionally filtered by country."""
+    if country_name is not None:
+        if country_filters is None:
+            country_filters = get_country_node_filters()
+        country_filters = [(name, node_filter) for name, node_filter in country_filters if name == country_name]
     names = [group_name for group_name, _, _ in get_provider_country_groups(providers, country_filters)]
     if not names:
         return ""
@@ -3367,7 +3371,7 @@ def validate_generated_openclash_config(content):
         raise ValueError("生成配置的 YAML 顶层必须是映射。")
     unresolved = re.search(
         r"__(?:PROVIDER_NODES|PROVIDER_GROUPS|RULE_GROUPS|PROVIDER_COUNTRY_GROUPS|"
-        r"PROVIDER_COUNTRY_NODES|PROVIDER_RESIDENTIAL_GROUPS|RESIDENTIAL_NODE|"
+        r"PROVIDER_COUNTRY_NODES(?::[^\r\n]+?)?|PROVIDER_RESIDENTIAL_GROUPS|RESIDENTIAL_NODE|"
         r"URL_TEST_OPTIONS|PROXY_PROVIDERS)__", content,
     )
     if unresolved:
@@ -3810,6 +3814,15 @@ def expand_clash_preamble(template, effective_names, providers, url_test_config,
         preamble = preamble.replace(
             "__PROVIDER_COUNTRY_NODES__",
             generate_provider_country_references_yaml(ai_providers, country_filters),
+        )
+
+    if "__PROVIDER_COUNTRY_NODES:" in preamble:
+        preamble = re.sub(
+            r"__PROVIDER_COUNTRY_NODES:([^\r\n]+?)__",
+            lambda match: generate_provider_country_references_yaml(
+                ai_providers, country_filters, country_name=match.group(1),
+            ),
+            preamble,
         )
 
     if "__RULE_GROUPS__" in preamble:
